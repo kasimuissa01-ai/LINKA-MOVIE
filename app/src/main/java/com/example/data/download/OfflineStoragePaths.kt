@@ -21,6 +21,7 @@ object OfflineStoragePaths {
     private const val OFFLINE_DIR_NAME = "offline_downloads"
     private const val USERS_DIR_NAME = "users"
     const val MIN_VALID_VIDEO_BYTES = 1024L * 1024L
+    const val MIN_VALID_SUBTITLE_BYTES = 10L
 
     fun cleanUserId(userId: String?): String = userId?.trim()?.ifBlank { null } ?: "guest"
 
@@ -29,6 +30,15 @@ object OfflineStoragePaths {
             "movie_${movieId}_ep_${episodeId}.mp4"
         } else {
             "movie_${movieId}.mp4"
+        }
+    }
+
+    fun getSubtitleFileName(movieId: String, episodeId: String? = null, extension: String = "srt"): String {
+        val ext = if (extension.equals("vtt", ignoreCase = true)) "vtt" else "srt"
+        return if (!episodeId.isNullOrBlank()) {
+            "movie_${movieId}_ep_${episodeId}_sub.$ext"
+        } else {
+            "movie_${movieId}_sub.$ext"
         }
     }
 
@@ -67,6 +77,17 @@ object OfflineStoragePaths {
     ): File {
         val userDir = getUserDownloadDir(context, userId)
         return File(userDir, "${getDownloadFileName(movieId, episodeId)}.download")
+    }
+
+    fun getPrimarySubtitleTargetFile(
+        context: Context,
+        userId: String?,
+        movieId: String,
+        episodeId: String? = null,
+        extension: String = "srt"
+    ): File {
+        val userDir = getUserDownloadDir(context, userId)
+        return File(userDir, getSubtitleFileName(movieId, episodeId, extension))
     }
 
     /**
@@ -148,6 +169,64 @@ object OfflineStoragePaths {
         return null
     }
 
+    fun findVerifiedSubtitleFileForUser(
+        context: Context,
+        userId: String?,
+        movieId: String,
+        episodeId: String? = null
+    ): File? {
+        val cleanUid = cleanUserId(userId)
+        val extensions = listOf("vtt", "srt")
+        for (ext in extensions) {
+            val fileName = getSubtitleFileName(movieId, episodeId, ext)
+            val candidates = buildList {
+                add(File(getUserDownloadDir(context, cleanUid), fileName))
+                add(File(File(File(context.filesDir, USERS_DIR_NAME), cleanUid), fileName))
+                add(File(context.filesDir, fileName))
+                context.getExternalFilesDir(null)?.let { externalDir ->
+                    add(File(File(File(externalDir, USERS_DIR_NAME), cleanUid), fileName))
+                    add(File(externalDir, fileName))
+                }
+            }
+            val match = candidates.firstOrNull { it.exists() && it.length() >= MIN_VALID_SUBTITLE_BYTES }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    fun findExistingSubtitleAnyAccount(
+        context: Context,
+        movieId: String,
+        episodeId: String? = null
+    ): File? {
+        val extensions = listOf("vtt", "srt")
+        val roots = buildList {
+            add(getPrimaryRootDir(context))
+            add(context.filesDir)
+            context.getExternalFilesDir(null)?.let { add(it) }
+        }
+        for (ext in extensions) {
+            val fileName = getSubtitleFileName(movieId, episodeId, ext)
+            for (root in roots) {
+                val direct = File(root, fileName)
+                if (direct.exists() && direct.length() >= MIN_VALID_SUBTITLE_BYTES) return direct
+
+                val usersDir = File(root, USERS_DIR_NAME)
+                if (usersDir.exists() && usersDir.isDirectory) {
+                    usersDir.listFiles()?.forEach { accountDir ->
+                        if (accountDir.isDirectory) {
+                            val candidate = File(accountDir, fileName)
+                            if (candidate.exists() && candidate.length() >= MIN_VALID_SUBTITLE_BYTES) {
+                                return candidate
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Returns all final and `.download` temp file locations that should be removed when deleting/cancelling.
      */
@@ -159,6 +238,8 @@ object OfflineStoragePaths {
     ): List<File> {
         val cleanUid = cleanUserId(userId)
         val fileName = getDownloadFileName(movieId, episodeId)
+        val subSrtName = getSubtitleFileName(movieId, episodeId, "srt")
+        val subVttName = getSubtitleFileName(movieId, episodeId, "vtt")
         val targets = mutableListOf<File>()
 
         val dirs = buildList {
@@ -171,6 +252,8 @@ object OfflineStoragePaths {
         for (dir in dirs) {
             targets.add(File(dir, fileName))
             targets.add(File(dir, "$fileName.download"))
+            targets.add(File(dir, subSrtName))
+            targets.add(File(dir, subVttName))
         }
         return targets.distinctBy { it.absolutePath }
     }

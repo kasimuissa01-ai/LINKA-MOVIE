@@ -633,6 +633,105 @@ class R2UploadManager(
     }
 
     /**
+     * Uploads an English subtitle file (.srt or .vtt) directly to Cloudflare R2 via Render presigned URL
+     * and returns the pure R2 object key (e.g. "subtitles/1695123456789-sub.srt").
+     * Reads exact byte length so small subtitle files match the HTTP PUT Content-Length strictly.
+     */
+    suspend fun uploadSubtitle(
+        context: Context,
+        uri: Uri,
+        customFilename: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        val rawBytes = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: run {
+            val uriStr = uri.toString()
+            val rawPath = when {
+                uri.scheme == "file" && uri.path != null -> uri.path
+                uriStr.startsWith("file:") -> uriStr.removePrefix("file:").removePrefix("//")
+                uriStr.startsWith("/") -> uriStr
+                uri.path != null -> uri.path
+                else -> null
+            }
+            val file = rawPath?.let { File(it) }
+            if (file != null && file.exists()) file.readBytes() else null
+        } ?: throw IOException("Could not open subtitle file for upload: $uri")
+
+        if (rawBytes.isEmpty()) {
+            throw IOException("Subtitle file is empty and cannot be uploaded.")
+        }
+
+        val resolvedInfo = resolveFileInfo(
+            context = context,
+            uri = uri,
+            fallbackName = customFilename ?: "subtitle_${System.currentTimeMillis()}.srt"
+        )
+        val rawName = (customFilename ?: resolvedInfo.filename).replace(Regex("[^a-zA-Z0-9._-]"), "_").trim('_')
+        val isVtt = rawName.endsWith(".vtt", true) ||
+            resolvedInfo.contentType.contains("vtt", true) ||
+            rawBytes.toString(Charsets.UTF_8).trimStart('\uFEFF').trimStart().startsWith("WEBVTT", ignoreCase = true)
+        val ext = if (isVtt) "vtt" else "srt"
+        val baseWithExt = if (rawName.endsWith(".vtt", true) || rawName.endsWith(".srt", true)) rawName else "$rawName.$ext"
+        val filename = if (baseWithExt.startsWith("subtitles/")) baseWithExt else "subtitles/${System.currentTimeMillis()}-$baseWithExt"
+        val contentType = if (isVtt) "text/vtt" else "application/x-subrip"
+
+        Log.i(TAG, "Initiating direct R2 subtitle upload: $filename ($contentType, ${rawBytes.size} bytes)")
+
+        val createResponse = try {
+            createMultipartUpload(
+                filename = filename,
+                contentType = contentType,
+                fileSize = rawBytes.size.toLong()
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Render /create failed for subtitle: ${e.message}", e)
+            throw IOException("Subtitle upload initialization failed: ${e.message}", e)
+        }
+
+        val uploadId = createResponse.uploadId
+        val key = createResponse.key
+        val part = createResponse.parts.firstOrNull()
+            ?: throw IOException("Render did not return a presigned URL for subtitle upload")
+
+        val etag = try {
+            val body = RequestBody.create("application/octet-stream".toMediaTypeOrNull(), rawBytes)
+            val request = Request.Builder()
+                .url(part.url)
+                .put(body)
+                .header("Content-Type", "application/octet-stream")
+                .build()
+            okHttpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val err = response.body?.string() ?: ""
+                    throw IOException("R2 direct subtitle upload failed (HTTP ${response.code}): $err")
+                }
+                val rawEtag = response.header("ETag") ?: response.header("etag")
+                rawEtag?.trim('"', ' ')?.takeIf { it.isNotBlank() }
+                    ?: throw IOException("R2 did not return an ETag header for subtitle part")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Uploading subtitle bytes directly to R2 failed: ${e.message}", e)
+            abortMultipartUpload(key, uploadId)
+            throw IOException("Uploading subtitle to Cloudflare R2 failed: ${e.message}", e)
+        }
+
+        val completeResult = try {
+            completeMultipartUpload(
+                key = key,
+                uploadId = uploadId,
+                etags = listOf(PartETag(part.partNumber, etag))
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Completing subtitle upload on Render failed: ${e.message}", e)
+            throw IOException("Finalizing subtitle upload failed: ${e.message}", e)
+        }
+
+        val cleanKey = R2UrlUtils.extractKeyFromAnyUrl(completeResult.key.ifBlank { filename })
+        Log.i(TAG, "Subtitle uploaded successfully to R2. Key: $cleanKey")
+        cleanKey
+    }
+
+    /**
      * Checks if the Render upload service endpoint is reachable.
      */
     suspend fun checkRenderService(): Pair<Boolean, String> = withContext(Dispatchers.IO) {

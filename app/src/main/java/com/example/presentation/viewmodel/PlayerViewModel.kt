@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -16,9 +17,14 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.data.repository.MovieRepository
 import com.example.data.analytics.AppAnalyticsManager
 import com.example.data.analytics.PlaybackWatchTracker
+import com.example.data.local.SubtitleColorPreset
+import com.example.data.local.SubtitleStyleConfig
+import com.example.data.local.SubtitleStyleStore
 import com.example.domain.model.Movie
 import com.example.domain.model.Episode
+import com.example.util.EpisodePlaybackUtils
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import com.example.util.VideoCacheManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -74,7 +80,7 @@ data class PlayerUiState(
     val showBrightnessHud: Boolean = false,
     val brightnessLevel: Float = 0.5f,
     // Subtitles
-    val availableSubtitles: List<String> = listOf("Off", "English [CC]", "Spanish", "French"),
+    val availableSubtitles: List<String> = listOf("Off"),
     val selectedSubtitle: String = "Off",
     val isOfflinePlayback: Boolean = false,
     val errorMessage: String? = null,
@@ -86,7 +92,12 @@ data class PlayerUiState(
     val orientationMode: OrientationMode = OrientationMode.USER_LANDSCAPE,
     val pendingResumePositionMs: Long = 0L,
     val showResumePrompt: Boolean = false,
-    val resumedFromLabel: String? = null
+    val resumedFromLabel: String? = null,
+    val currentEpisodeId: String? = null,
+    val autoAdvancedBanner: String? = null,
+    val offlineNextMissingEpisode: Episode? = null,
+    val subtitleStyle: SubtitleStyleConfig = SubtitleStyleConfig.DEFAULT,
+    val showSubtitleCustomizer: Boolean = false
 )
 
 @OptIn(UnstableApi::class)
@@ -112,6 +123,10 @@ class PlayerViewModel(
     private var accumulatedBrightness: Float = -1f
 
     private var resumeBannerDismissJob: Job? = null
+    private var autoAdvanceBannerJob: Job? = null
+    private var isAutoAdvancing: Boolean = false
+    private var lastCompletedEpisodeKey: String? = null
+    private var explicitlyDisabledSubtitles: Boolean = false
 
     fun saveMoviePosition(movieId: String, positionMs: Long) {
         if (positionMs > 0L) {
@@ -135,28 +150,44 @@ class PlayerViewModel(
     private var currentEpisodeId: String? = null
     private var activeMovie: Movie? = null
     private var activeEpisode: Episode? = null
+    private var activeSubtitleUri: String = ""
+    private var activeSubtitleLanguage: String = "en"
     private var applicationContext: Context? = null
     private var watchTracker: PlaybackWatchTracker? = null
 
-    fun initializePlayer(context: Context, movie: Movie, initialPositionMs: Long = 0L, episodeId: String? = null) {
+    private fun buildPlaybackMediaItem(videoUri: android.net.Uri): MediaItem {
+        return SubtitleUtils.buildMediaItem(
+            videoUri = videoUri,
+            subtitleUriString = activeSubtitleUri,
+            subtitleLanguage = activeSubtitleLanguage
+        )
+    }
+
+    private fun applySubtitleTrackPreference(player: ExoPlayer, enabled: Boolean) {
+        SubtitleUtils.applyUploadedSubtitleSelection(
+            player = player,
+            enabled = enabled,
+            hasUploadedSubtitle = activeSubtitleUri.isNotBlank(),
+            preferredLanguage = activeSubtitleLanguage
+        )
+    }
+
+    fun initializePlayer(
+        context: Context,
+        movie: Movie,
+        initialPositionMs: Long = 0L,
+        episodeId: String? = null,
+        skipResumePrompt: Boolean = false
+    ) {
         applicationContext = context.applicationContext
         activeMovie = movie
-        val sortedEpisodes = movie.episodes.toMutableList().apply {
-            if (isNotEmpty() && none { it.seasonNumber == 1 && it.episodeNumber == 1 } && movie.videoStreamUrl.isNotBlank()) {
-                add(
-                    Episode(
-                        id = "synth_s1_e1_${movie.id}",
-                        movieId = movie.id,
-                        episodeNumber = 1,
-                        seasonNumber = 1,
-                        title = "Episode 1",
-                        description = "Season 1, Episode 1",
-                        videoStreamUrl = movie.videoStreamUrl,
-                        videoKey = movie.videoKey
-                    )
-                )
-            }
-        }.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        isAutoAdvancing = false
+        lastCompletedEpisodeKey = null
+        val savedSubtitleStyle = SubtitleStyleStore.getInstance(context).currentStyle()
+        if (_uiState.value.subtitleStyle != savedSubtitleStyle) {
+            _uiState.value = _uiState.value.copy(subtitleStyle = savedSubtitleStyle)
+        }
+        val sortedEpisodes = EpisodePlaybackUtils.buildSortedEpisodes(movie)
 
         val rawEffectiveEpisodeId = episodeId ?: if (sortedEpisodes.isNotEmpty()) sortedEpisodes.firstOrNull()?.id else null
         val preCheckUid = repository.userSession.value.uid.ifBlank { "guest" }
@@ -202,7 +233,11 @@ class PlayerViewModel(
         val askResume: Boolean
         val resumedBanner: String?
         val targetStartPos: Long
-        if (initialPositionMs > 0L) {
+        if (skipResumePrompt) {
+            targetStartPos = initialPositionMs.coerceAtLeast(0L)
+            askResume = false
+            resumedBanner = null
+        } else if (initialPositionMs > 0L) {
             saveMoviePosition(positionKey, initialPositionMs)
             targetStartPos = initialPositionMs
             askResume = false
@@ -254,7 +289,9 @@ class PlayerViewModel(
                     errorMessage = null,
                     pendingResumePositionMs = if (askResume) targetStartPos else 0L,
                     showResumePrompt = askResume,
-                    resumedFromLabel = resumedBanner
+                    resumedFromLabel = resumedBanner,
+                    currentEpisodeId = effectiveEpisodeId,
+                    offlineNextMissingEpisode = null
                 )
                 if (resumedBanner != null) scheduleResumeBannerDismiss()
                 startProgressTracker()
@@ -274,7 +311,9 @@ class PlayerViewModel(
             isLoading = true,
             isResolvingStreamUrl = true,
             loadingStage = "Preparing video stream...",
-            errorMessage = null
+            errorMessage = null,
+            currentEpisodeId = effectiveEpisodeId,
+            offlineNextMissingEpisode = null
         )
 
         val player = try {
@@ -309,20 +348,31 @@ class PlayerViewModel(
                 watchTracker?.onSeekDiscontinuity(newPosition.positionMs)
             }
 
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val hasSub = activeSubtitleUri.isNotBlank()
+                val enabled = hasSub && !explicitlyDisabledSubtitles && _uiState.value.selectedSubtitle != "Off"
+                applySubtitleTrackPreference(player, enabled)
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 val isLoading = playbackState == Player.STATE_BUFFERING
                 val isReady = playbackState == Player.STATE_READY
                 if (playbackState == Player.STATE_ENDED && !_uiState.value.showResumePrompt) {
                     activeMovie?.let { m ->
-                        val posKey = com.example.data.local.WatchHistoryManager.buildPositionKey(m.id, currentEpisodeId)
+                        val completedEpId = currentEpisodeId
+                        val posKey = com.example.data.local.WatchHistoryManager.buildPositionKey(m.id, completedEpId)
                         moviePositions.remove(posKey)
                         applicationContext?.let { ctx ->
                             com.example.data.local.WatchHistoryManager.getInstance(ctx).clearPlaybackPosition(
                                 userId = repository.userSession.value.uid,
                                 movieId = m.id,
-                                episodeId = currentEpisodeId,
+                                episodeId = completedEpId,
                                 commitNow = true
                             )
+                        }
+                        if (!isAutoAdvancing && lastCompletedEpisodeKey != posKey) {
+                            lastCompletedEpisodeKey = posKey
+                            handleEpisodePlaybackEnded(m, completedEpId)
                         }
                     }
                 }
@@ -362,7 +412,8 @@ class PlayerViewModel(
                                     isLoading = true,
                                     loadingStage = "Preparing offline playback..."
                                 )
-                                player.setMediaItem(MediaItem.fromUri(android.net.Uri.parse(normalizedUri)))
+                                player.setMediaItem(buildPlaybackMediaItem(android.net.Uri.parse(normalizedUri)))
+                                applySubtitleTrackPreference(player, activeSubtitleUri.isNotBlank() && !explicitlyDisabledSubtitles)
                                 player.prepare()
                                 player.playWhenReady = true
                                 return@launch
@@ -383,7 +434,8 @@ class PlayerViewModel(
                                 isLoading = true,
                                 loadingStage = "Preparing offline playback..."
                             )
-                            player.setMediaItem(MediaItem.fromUri(normalizeMediaUri(altLocalUri)))
+                            player.setMediaItem(buildPlaybackMediaItem(normalizeMediaUri(altLocalUri)))
+                            applySubtitleTrackPreference(player, activeSubtitleUri.isNotBlank() && !explicitlyDisabledSubtitles)
                             player.prepare()
                             player.playWhenReady = true
                             return@launch
@@ -403,7 +455,8 @@ class PlayerViewModel(
                                     errorMessage = null,
                                     isLoading = true
                                 )
-                                player.setMediaItem(MediaItem.fromUri(onlineUrl))
+                                player.setMediaItem(buildPlaybackMediaItem(android.net.Uri.parse(onlineUrl)))
+                                applySubtitleTrackPreference(player, activeSubtitleUri.isNotBlank() && !explicitlyDisabledSubtitles)
                                 player.prepare()
                                 player.playWhenReady = true
                                 return@launch
@@ -501,7 +554,7 @@ class PlayerViewModel(
                             isLoading = true,
                             loadingStage = "Playing offline video..."
                         )
-                        player.setMediaItem(MediaItem.fromUri(normalizeMediaUri(fallbackOffline)))
+                        player.setMediaItem(buildPlaybackMediaItem(normalizeMediaUri(fallbackOffline)))
                         player.prepare()
                         player.playWhenReady = true
                         return@launch
@@ -518,7 +571,7 @@ class PlayerViewModel(
                                 isLoading = true,
                                 loadingStage = "Buffering cinema stream..."
                             )
-                            player.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                            player.setMediaItem(buildPlaybackMediaItem(android.net.Uri.parse(fallbackUrl)))
                             player.prepare()
                             player.playWhenReady = true
                             return@launch
@@ -639,20 +692,32 @@ class PlayerViewModel(
             val mediaUri = normalizeMediaUri(playbackUrl)
             val normalizedPlaybackUrl = mediaUri.toString()
 
+            val subEpId = currentEpisodeId
+            activeSubtitleUri = repository.resolveSubtitleUri(movie, context, subEpId)
+            val resolvedSubEp = subEpId?.let { id -> sortedEpisodes.firstOrNull { it.id == id } }
+            activeSubtitleLanguage = (resolvedSubEp?.subtitleLanguage?.ifBlank { null } ?: movie.subtitleLanguage).ifBlank { "en" }
+            val hasSubtitle = activeSubtitleUri.isNotBlank()
+            val enableSubtitles = hasSubtitle && !explicitlyDisabledSubtitles
+
             _uiState.value = _uiState.value.copy(
+                currentEpisodeId = currentEpisodeId,
                 isOfflinePlayback = isOffline,
                 currentPlaybackUrl = normalizedPlaybackUrl,
                 isResolvingStreamUrl = false,
                 isLoading = true,
                 loadingStage = if (isOffline) "Preparing offline playback..." else "Buffering cinema stream...",
                 errorMessage = null,
+                availableSubtitles = if (hasSubtitle) listOf("Off", "English") else listOf("Off"),
+                selectedSubtitle = if (enableSubtitles) "English" else "Off",
                 currentPositionMs = if (targetStartPos > 0L) targetStartPos else _uiState.value.currentPositionMs,
                 pendingResumePositionMs = if (askResume) targetStartPos else 0L,
                 showResumePrompt = askResume,
-                resumedFromLabel = resumedBanner
+                resumedFromLabel = resumedBanner,
+                offlineNextMissingEpisode = null
             )
 
-            player.setMediaItem(MediaItem.fromUri(mediaUri), targetStartPos.coerceAtLeast(0L))
+            player.setMediaItem(buildPlaybackMediaItem(mediaUri), targetStartPos.coerceAtLeast(0L))
+            applySubtitleTrackPreference(player, enableSubtitles)
             player.prepare()
             player.playWhenReady = !askResume
             if (!askResume) {
@@ -687,10 +752,13 @@ class PlayerViewModel(
     }
 
     fun restartPlaybackFromBeginning() {
+        isAutoAdvancing = false
+        lastCompletedEpisodeKey = null
         _uiState.value = _uiState.value.copy(
             showResumePrompt = false,
             pendingResumePositionMs = 0L,
             resumedFromLabel = null,
+            offlineNextMissingEpisode = null,
             currentPositionMs = 0L,
             isPlaying = true
         )
@@ -714,6 +782,107 @@ class PlayerViewModel(
             player.play()
         }
         startControlsHideTimer()
+    }
+
+    private fun handleEpisodePlaybackEnded(movie: Movie, completedEpisodeId: String?) {
+        val nextEp = EpisodePlaybackUtils.resolveNextEpisode(movie, completedEpisodeId) ?: return
+        val ctx = applicationContext ?: return
+        val player = exoPlayer ?: return
+        isAutoAdvancing = true
+
+        viewModelScope.launch {
+            try {
+                val currentUid = repository.userSession.value.uid
+                val offlineUri = repository.getDownloadManager(ctx)
+                    .getVerifiedOfflinePlaybackUri(movie.id, nextEp.id, currentUid)
+
+                // Guard against player release or movie switch while checking Room/disk
+                if (activeMovie?.id != movie.id || exoPlayer !== player) {
+                    return@launch
+                }
+
+                if (!offlineUri.isNullOrBlank()) {
+                    currentEpisodeId = nextEp.id
+                    activeEpisode = nextEp
+                    activeMovie = movie
+                    lastCompletedEpisodeKey = null
+
+                    val analyticsMgr = AppAnalyticsManager.getInstance(ctx)
+                    watchTracker?.onRelease(player)
+                    watchTracker = PlaybackWatchTracker(analyticsMgr).apply {
+                        startSession(movie.id, 0L)
+                    }
+
+                    val mediaUri = normalizeMediaUri(offlineUri)
+                    val normalizedPlaybackUrl = mediaUri.toString()
+                    activeSubtitleUri = repository.resolveSubtitleUri(movie, ctx, nextEp.id)
+                    activeSubtitleLanguage = (nextEp.subtitleLanguage.ifBlank { null } ?: movie.subtitleLanguage).ifBlank { "en" }
+                    val hasSubtitle = activeSubtitleUri.isNotBlank()
+                    val enableSubtitles = hasSubtitle && !explicitlyDisabledSubtitles
+
+                    _uiState.value = _uiState.value.copy(
+                        currentEpisodeId = nextEp.id,
+                        isOfflinePlayback = true,
+                        currentPlaybackUrl = normalizedPlaybackUrl,
+                        isResolvingStreamUrl = false,
+                        isLoading = true,
+                        loadingStage = "Preparing offline playback...",
+                        errorMessage = null,
+                        streamDiagnostic = null,
+                        availableSubtitles = if (hasSubtitle) listOf("Off", "English") else listOf("Off"),
+                        selectedSubtitle = if (enableSubtitles) "English" else "Off",
+                        currentPositionMs = 0L,
+                        pendingResumePositionMs = 0L,
+                        showResumePrompt = false,
+                        resumedFromLabel = null,
+                        offlineNextMissingEpisode = null,
+                        autoAdvancedBanner = EpisodePlaybackUtils.formatAutoAdvanceBanner(nextEp)
+                    )
+
+                    player.setMediaItem(buildPlaybackMediaItem(mediaUri), 0L)
+                    applySubtitleTrackPreference(player, enableSubtitles)
+                    player.prepare()
+                    player.playWhenReady = true
+                    player.play()
+                    scheduleAutoAdvanceBannerDismiss()
+                    startProgressTracker()
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        isPlaying = false,
+                        isLoading = false,
+                        isResolvingStreamUrl = false,
+                        offlineNextMissingEpisode = nextEp
+                    )
+                }
+            } finally {
+                isAutoAdvancing = false
+            }
+        }
+    }
+
+    fun dismissOfflineNextNotice() {
+        _uiState.value = _uiState.value.copy(offlineNextMissingEpisode = null)
+    }
+
+    fun playNextEpisodeOnline(context: Context) {
+        val movie = activeMovie ?: return
+        val nextEp = _uiState.value.offlineNextMissingEpisode ?: return
+        _uiState.value = _uiState.value.copy(offlineNextMissingEpisode = null)
+        initializePlayer(
+            context = context,
+            movie = movie,
+            initialPositionMs = 0L,
+            episodeId = nextEp.id,
+            skipResumePrompt = true
+        )
+    }
+
+    private fun scheduleAutoAdvanceBannerDismiss() {
+        autoAdvanceBannerJob?.cancel()
+        autoAdvanceBannerJob = viewModelScope.launch {
+            delay(3000)
+            _uiState.value = _uiState.value.copy(autoAdvancedBanner = null)
+        }
     }
 
     private fun scheduleResumeBannerDismiss() {
@@ -780,11 +949,13 @@ class PlayerViewModel(
     }
 
     fun retryPlayback(context: Context, movie: Movie, episodeId: String? = currentEpisodeId) {
+        lastCompletedEpisodeKey = null
         _uiState.value = _uiState.value.copy(
             isLoading = true,
             isResolvingStreamUrl = true,
             loadingStage = "Reconnecting stream...",
-            errorMessage = null
+            errorMessage = null,
+            offlineNextMissingEpisode = null
         )
         exoPlayer?.let { player ->
             viewModelScope.launch {
@@ -806,19 +977,31 @@ class PlayerViewModel(
                 val isOffline = playbackUrl.startsWith("file:") || playbackUrl.startsWith("/") || playbackUrl.startsWith("content:")
                 val positionKey = if (episodeId != null) "${movie.id}_ep_${episodeId}" else movie.id
                 val resumePos = getMovieLastPosition(positionKey)
+
+                activeSubtitleUri = repository.resolveSubtitleUri(movie, context, episodeId)
+                val targetSubEp = episodeId?.let { id -> movie.episodes.firstOrNull { it.id == id } }
+                activeSubtitleLanguage = (targetSubEp?.subtitleLanguage?.ifBlank { null } ?: movie.subtitleLanguage).ifBlank { "en" }
+                val hasSubtitle = activeSubtitleUri.isNotBlank()
+                val enableSubtitles = hasSubtitle && !explicitlyDisabledSubtitles
+
                 _uiState.value = _uiState.value.copy(
+                    currentEpisodeId = episodeId,
                     isOfflinePlayback = isOffline,
                     currentPlaybackUrl = playbackUrl,
                     isResolvingStreamUrl = false,
                     loadingStage = if (isOffline) "Preparing offline playback..." else "Buffering cinema stream...",
-                    errorMessage = null
+                    errorMessage = null,
+                    availableSubtitles = if (hasSubtitle) listOf("Off", "English") else listOf("Off"),
+                    selectedSubtitle = if (enableSubtitles) "English" else "Off",
+                    offlineNextMissingEpisode = null
                 )
                 val mediaUri = if (playbackUrl.startsWith("/")) {
                     android.net.Uri.fromFile(java.io.File(playbackUrl))
                 } else {
                     android.net.Uri.parse(playbackUrl)
                 }
-                player.setMediaItem(MediaItem.fromUri(mediaUri))
+                player.setMediaItem(buildPlaybackMediaItem(mediaUri))
+                applySubtitleTrackPreference(player, enableSubtitles)
                 if (resumePos > 0L) {
                     player.seekTo(resumePos)
                 }
@@ -847,22 +1030,33 @@ class PlayerViewModel(
                 android.util.Log.w("PlayerViewModel", "Failed to persist local episode URI: ${e.message}")
             }
 
+            lastCompletedEpisodeKey = null
             currentMovieId = movie.id
             currentEpisodeId = episodeId
-            activeMovie = movie
-            activeEpisode = movie.episodes.firstOrNull { it.id == episodeId }
+            activeMovie = updatedMovie
+            activeEpisode = updatedMovie.episodes.firstOrNull { it.id == episodeId }
+            activeSubtitleUri = repository.resolveSubtitleUri(updatedMovie, context, episodeId)
+            activeSubtitleLanguage = (activeEpisode?.subtitleLanguage?.ifBlank { null } ?: updatedMovie.subtitleLanguage).ifBlank { "en" }
+            val hasSubtitle = activeSubtitleUri.isNotBlank()
+            val enableSubtitles = hasSubtitle && !explicitlyDisabledSubtitles
+
             _uiState.value = _uiState.value.copy(
+                currentEpisodeId = episodeId,
                 isOfflinePlayback = true,
                 currentPlaybackUrl = uri.toString(),
                 isResolvingStreamUrl = false,
                 isLoading = true,
                 loadingStage = "Playing local episode video...",
                 errorMessage = null,
-                streamDiagnostic = null
+                streamDiagnostic = null,
+                availableSubtitles = if (hasSubtitle) listOf("Off", "English") else listOf("Off"),
+                selectedSubtitle = if (enableSubtitles) "English" else "Off",
+                offlineNextMissingEpisode = null
             )
 
             exoPlayer?.let { player ->
-                player.setMediaItem(MediaItem.fromUri(uri))
+                player.setMediaItem(buildPlaybackMediaItem(uri))
+                applySubtitleTrackPreference(player, enableSubtitles)
                 player.prepare()
                 player.playWhenReady = true
                 player.play()
@@ -970,14 +1164,21 @@ class PlayerViewModel(
     }
 
     fun seekTo(positionMs: Long) {
+        lastCompletedEpisodeKey = null
         exoPlayer?.seekTo(positionMs)
-        _uiState.value = _uiState.value.copy(currentPositionMs = positionMs, showResumePrompt = false, pendingResumePositionMs = 0L)
+        _uiState.value = _uiState.value.copy(
+            currentPositionMs = positionMs,
+            showResumePrompt = false,
+            pendingResumePositionMs = 0L,
+            offlineNextMissingEpisode = null
+        )
         persistCurrentPlaybackPosition(commitNow = false)
         restartControlsHideTimer()
     }
 
     fun seekRelative(seconds: Int, isForward: Boolean) {
         exoPlayer?.let { player ->
+            lastCompletedEpisodeKey = null
             val maxDur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
             val target = (player.currentPosition + (seconds * 1000L)).coerceIn(0L, maxDur)
             player.seekTo(target)
@@ -992,7 +1193,8 @@ class PlayerViewModel(
                 doubleTapSeek = DoubleTapSeekState(isForward = isForward, visible = true, seconds = currentSeconds),
                 currentPositionMs = target,
                 showResumePrompt = false,
-                pendingResumePositionMs = 0L
+                pendingResumePositionMs = 0L,
+                offlineNextMissingEpisode = null
             )
             persistCurrentPlaybackPosition(commitNow = false)
 
@@ -1147,26 +1349,86 @@ class PlayerViewModel(
 
     // Subtitles
     fun selectSubtitle(subtitle: String, context: Context) {
+        explicitlyDisabledSubtitles = (subtitle == "Off")
         _uiState.value = _uiState.value.copy(selectedSubtitle = subtitle)
         exoPlayer?.let { player ->
-            val trackSelector = player.trackSelector as? androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-            if (subtitle == "Off") {
-                trackSelector?.let { selector ->
-                    val params = selector.buildUponParameters()
-                        .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, true)
-                        .build()
-                    player.trackSelectionParameters = params
-                }
-            } else {
-                trackSelector?.let { selector ->
-                    val params = selector.buildUponParameters()
-                        .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, false)
-                        .setSelectUndeterminedTextLanguage(true)
-                        .build()
-                    player.trackSelectionParameters = params
-                }
-                android.widget.Toast.makeText(context, "Subtitles active: $subtitle", android.widget.Toast.LENGTH_SHORT).show()
-            }
+            val enabled = subtitle != "Off"
+            applySubtitleTrackPreference(player, enabled)
+            val toastText = if (enabled) "English subtitles enabled" else "Subtitles turned off"
+            android.widget.Toast.makeText(context, toastText, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun openSubtitleCustomizer() {
+        controlsTimeoutJob?.cancel()
+        applicationContext?.let { ctx ->
+            val persisted = SubtitleStyleStore.getInstance(ctx).currentStyle()
+            _uiState.value = _uiState.value.copy(subtitleStyle = persisted)
+        }
+        _uiState.value = _uiState.value.copy(
+            showSubtitleCustomizer = true,
+            controlsVisible = false
+        )
+    }
+
+    fun closeSubtitleCustomizer() {
+        _uiState.value = _uiState.value.copy(showSubtitleCustomizer = false)
+        if (_uiState.value.isPlaying) {
+            startControlsHideTimer()
+        }
+    }
+
+    fun updateSubtitleColor(preset: SubtitleColorPreset) {
+        mutateSubtitleStyle { it.copy(colorPreset = preset) }
+    }
+
+    fun updateSubtitleFontSize(fontSizeSp: Float) {
+        mutateSubtitleStyle {
+            it.copy(
+                fontSizeSp = fontSizeSp.coerceIn(
+                    SubtitleStyleConfig.MIN_FONT_SIZE_SP,
+                    SubtitleStyleConfig.MAX_FONT_SIZE_SP
+                )
+            )
+        }
+    }
+
+    fun updateSubtitlePosition(bottomPaddingFraction: Float) {
+        mutateSubtitleStyle {
+            it.copy(
+                bottomPaddingFraction = bottomPaddingFraction.coerceIn(
+                    SubtitleStyleConfig.MIN_BOTTOM_PADDING_FRACTION,
+                    SubtitleStyleConfig.MAX_BOTTOM_PADDING_FRACTION
+                )
+            )
+        }
+    }
+
+    fun toggleSubtitleShadow(enabled: Boolean) {
+        mutateSubtitleStyle { it.copy(shadowEnabled = enabled) }
+    }
+
+    fun toggleSubtitleBackground(enabled: Boolean) {
+        mutateSubtitleStyle { it.copy(backgroundEnabled = enabled) }
+    }
+
+    fun resetSubtitleStyle() {
+        val resetConfig = SubtitleStyleConfig.DEFAULT
+        applicationContext?.let { ctx ->
+            SubtitleStyleStore.getInstance(ctx).resetToDefault()
+        }
+        _uiState.value = _uiState.value.copy(subtitleStyle = resetConfig)
+    }
+
+    private fun mutateSubtitleStyle(transform: (SubtitleStyleConfig) -> SubtitleStyleConfig) {
+        val current = _uiState.value.subtitleStyle
+        val updated = transform(current)
+        applicationContext?.let { ctx ->
+            val store = SubtitleStyleStore.getInstance(ctx)
+            store.setStyle(updated)
+            _uiState.value = _uiState.value.copy(subtitleStyle = store.currentStyle())
+        } ?: run {
+            _uiState.value = _uiState.value.copy(subtitleStyle = updated)
         }
     }
 
@@ -1239,15 +1501,24 @@ class PlayerViewModel(
         hudDismissJob?.cancel()
         doubleTapDismissJob?.cancel()
         resumeBannerDismissJob?.cancel()
+        autoAdvanceBannerJob?.cancel()
+        isAutoAdvancing = false
+        lastCompletedEpisodeKey = null
+        explicitlyDisabledSubtitles = false
         exoPlayer?.release()
         exoPlayer = null
         currentMovieId = null
         currentEpisodeId = null
         activeMovie = null
         activeEpisode = null
+        activeSubtitleUri = ""
+        activeSubtitleLanguage = "en"
         _uiState.value = PlayerUiState(
             orientationMode = OrientationMode.USER_LANDSCAPE,
-            loadingStage = "Buffering cinema stream..."
+            loadingStage = "Buffering cinema stream...",
+            subtitleStyle = applicationContext?.let {
+                SubtitleStyleStore.getInstance(it).currentStyle()
+            } ?: SubtitleStyleConfig.DEFAULT
         )
     }
 

@@ -123,8 +123,8 @@ class SupabaseDatabaseClient(
         val endpoint = "$supabaseUrl/rest/v1/movies"
         val payload = entity.toJsonObject()
 
-        // Allow up to 3 retries in case specific columns don't exist in remote PostgreSQL schema
-        for (attempt in 0..3) {
+        // Allow up to 8 retries in case specific columns don't exist in remote PostgreSQL schema
+        for (attempt in 0..8) {
             val requestBody = payload.toString().toRequestBody(JSON_MEDIA_TYPE)
             val request = Request.Builder()
                 .url(endpoint)

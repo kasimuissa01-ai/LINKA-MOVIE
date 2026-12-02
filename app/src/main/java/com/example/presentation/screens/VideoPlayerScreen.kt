@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeOff
@@ -86,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.example.presentation.components.Media3GestureOverlay
+import com.example.util.SubtitleUtils
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -121,9 +123,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.foundation.layout.PaddingValues
 import com.example.presentation.components.CinematicLoadingOverlay
+import com.example.presentation.components.SubtitleCustomizerOverlay
 import com.example.presentation.viewmodel.PlayerViewModel
+import com.example.util.EpisodePlaybackUtils
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CinematicRed
 import com.example.ui.theme.ElectricBlue
@@ -160,25 +166,16 @@ fun VideoPlayerScreen(
     val uiState by playerViewModel.uiState.collectAsState()
 
     val sortedEpisodes = remember(movie.episodes, movie.videoStreamUrl) {
-        val list = movie.episodes.toMutableList()
-        if (list.isNotEmpty() && list.none { it.seasonNumber == 1 && it.episodeNumber == 1 } && movie.videoStreamUrl.isNotBlank()) {
-            list.add(
-                Episode(
-                    id = "synth_s1_e1_${movie.id}",
-                    movieId = movie.id,
-                    episodeNumber = 1,
-                    seasonNumber = 1,
-                    title = "Episode 1",
-                    description = "Season 1, Episode 1",
-                    videoStreamUrl = movie.videoStreamUrl,
-                    videoKey = movie.videoKey
-                )
-            )
-        }
-        list.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        EpisodePlaybackUtils.buildSortedEpisodes(movie)
     }
     var activeEpisodeId by remember(movie.id, episodeId) {
         mutableStateOf(episodeId ?: sortedEpisodes.firstOrNull()?.id)
+    }
+    LaunchedEffect(uiState.currentEpisodeId) {
+        val syncedId = uiState.currentEpisodeId
+        if (!syncedId.isNullOrBlank() && syncedId != activeEpisodeId) {
+            activeEpisodeId = syncedId
+        }
     }
     val currentEpisode = remember(movie, activeEpisodeId, sortedEpisodes) {
         if (!activeEpisodeId.isNullOrBlank()) sortedEpisodes.firstOrNull { it.id == activeEpisodeId } else sortedEpisodes.firstOrNull()
@@ -311,12 +308,14 @@ fun VideoPlayerScreen(
     // If controls overlay is visible, dismiss controls first.
     // If controls are hidden, exit player and return to portrait screen.
     BackHandler {
-        if (uiState.controlsVisible) {
-            playerViewModel.hideControls()
-        } else {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            restoreSystemUiAndOrientation()
-            onBackClick()
+        when {
+            uiState.showSubtitleCustomizer -> playerViewModel.closeSubtitleCustomizer()
+            uiState.controlsVisible -> playerViewModel.hideControls()
+            else -> {
+                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                restoreSystemUiAndOrientation()
+                onBackClick()
+            }
         }
     }
 
@@ -337,6 +336,7 @@ fun VideoPlayerScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    SubtitleUtils.stylePlayerSubtitleView(this, uiState.subtitleStyle)
                     player = playerViewModel.exoPlayer
                 }
             },
@@ -344,6 +344,7 @@ fun VideoPlayerScreen(
                 playerView.player = playerViewModel.exoPlayer
                 playerView.resizeMode = uiState.resizeMode.exoMode
                 playerView.keepScreenOn = true
+                SubtitleUtils.stylePlayerSubtitleView(playerView, uiState.subtitleStyle)
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -574,6 +575,192 @@ fun VideoPlayerScreen(
             }
         }
 
+        // 6b-2. Sleek non-blocking auto-advance confirmation pill ("Playing S1E2 • Episode Title • Offline")
+        AnimatedVisibility(
+            visible = uiState.autoAdvancedBanner != null && !uiState.showResumePrompt && uiState.errorMessage == null && uiState.offlineNextMissingEpisode == null,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(300)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 66.dp)
+        ) {
+            Surface(
+                color = Color(0xE6141820),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f)),
+                modifier = Modifier.testTag("player_auto_advance_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = Color(0xFF4CAF50),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = uiState.autoAdvancedBanner.orEmpty(),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // 6b-3. Non-blocking end-of-episode notice when next episode is NOT downloaded offline
+        val missingOfflineEp = uiState.offlineNextMissingEpisode
+        if (missingOfflineEp != null && !uiState.showResumePrompt && uiState.errorMessage == null) {
+            val hasInternet = remember(missingOfflineEp.id) {
+                isVideoPlayerNetworkAvailable(context)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                IconButton(
+                    onClick = {
+                        restoreSystemUiAndOrientation()
+                        onBackClick()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(horizontal = 24.dp, vertical = 18.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x88000000))
+                        .testTag("player_offline_next_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .widthIn(max = 420.dp)
+                        .padding(horizontal = 24.dp)
+                        .testTag("player_offline_next_notice_card")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(20.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Icons.Default.VideoLibrary,
+                                    contentDescription = null,
+                                    tint = AmberGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Next Episode Offline Only",
+                                    color = TextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            IconButton(
+                                onClick = { playerViewModel.dismissOfflineNextNotice() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_offline_next_dismiss")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = EpisodePlaybackUtils.formatOfflineMissingMessage(missingOfflineEp),
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Auto-play continues automatically only for episodes saved offline.",
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = { playerViewModel.restartPlaybackFromBeginning() },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("player_offline_next_replay")
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = TextPrimary)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Replay", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    playerViewModel.dismissOfflineNextNotice()
+                                    showEpisodeModal = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("player_offline_next_episodes")
+                            ) {
+                                Text("Episodes", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            if (hasInternet) {
+                                Button(
+                                    onClick = { playerViewModel.playNextEpisodeOnline(context) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1.1f)
+                                        .height(48.dp)
+                                        .testTag("player_offline_next_play_online")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Play Online", fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 6c. Resume Playback Prompt Overlay (when reopening a movie/episode with saved progress)
         if (uiState.showResumePrompt && uiState.pendingResumePositionMs > 0L && uiState.errorMessage == null) {
             val savedLabel = remember(uiState.pendingResumePositionMs) {
@@ -646,7 +833,11 @@ fun VideoPlayerScreen(
 
         // 7. Minimal Netflix-Style Controls Overlay
         AnimatedVisibility(
-            visible = uiState.controlsVisible && uiState.errorMessage == null && !uiState.showResumePrompt,
+            visible = uiState.controlsVisible &&
+                !uiState.showSubtitleCustomizer &&
+                uiState.errorMessage == null &&
+                !uiState.showResumePrompt &&
+                uiState.offlineNextMissingEpisode == null,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(200)),
             modifier = Modifier.fillMaxSize()
@@ -781,7 +972,9 @@ fun VideoPlayerScreen(
                                 showSubtitleSheet = true
                                 playerViewModel.restartControlsHideTimer()
                             },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("player_cc_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ClosedCaption,
@@ -789,6 +982,25 @@ fun VideoPlayerScreen(
                                 tint = if (uiState.selectedSubtitle != "Off") CinematicRed else Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
+                        }
+
+                        if (uiState.availableSubtitles.size > 1) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            IconButton(
+                                onClick = {
+                                    playerViewModel.openSubtitleCustomizer()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("player_subtitle_settings_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Subtitle Settings",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -983,6 +1195,22 @@ fun VideoPlayerScreen(
                 }
             }
         }
+
+        // 8. Live Subtitle Style Customizer Side Drawer + Left Preview
+        SubtitleCustomizerOverlay(
+            visible = uiState.showSubtitleCustomizer &&
+                uiState.availableSubtitles.size > 1 &&
+                uiState.errorMessage == null &&
+                !uiState.showResumePrompt,
+            style = uiState.subtitleStyle,
+            onColorSelected = { playerViewModel.updateSubtitleColor(it) },
+            onFontSizeSelected = { playerViewModel.updateSubtitleFontSize(it) },
+            onPositionSelected = { playerViewModel.updateSubtitlePosition(it) },
+            onShadowChanged = { playerViewModel.toggleSubtitleShadow(it) },
+            onBackgroundChanged = { playerViewModel.toggleSubtitleBackground(it) },
+            onReset = { playerViewModel.resetSubtitleStyle() },
+            onDismiss = { playerViewModel.closeSubtitleCustomizer() }
+        )
     }
 
     // Subtitle selection dialog
@@ -1022,6 +1250,14 @@ fun VideoPlayerScreen(
                                 Icon(Icons.Default.ClosedCaption, contentDescription = null, tint = CinematicRed)
                             }
                         }
+                    }
+                    if (uiState.availableSubtitles.size <= 1) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "No English subtitle track uploaded for this video yet.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
                     }
                 }
             },
@@ -1181,13 +1417,16 @@ fun VideoPlayerScreen(
 }
 
 private fun formatTime(millis: Long): String {
-    val totalSeconds = millis / 1000
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        String.format("%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format("%02d:%02d", minutes, seconds)
+    return com.example.data.local.WatchHistoryManager.formatTimestamp(millis)
+}
+
+private fun isVideoPlayerNetworkAvailable(context: Context): Boolean {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+        false
     }
 }

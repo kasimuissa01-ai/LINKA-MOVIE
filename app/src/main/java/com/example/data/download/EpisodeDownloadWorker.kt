@@ -19,6 +19,7 @@ import com.example.domain.model.DownloadStatus
 import com.example.domain.model.Episode
 import com.example.domain.model.Movie
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -68,6 +69,8 @@ class EpisodeDownloadWorker(
         val fileSizeMb = inputData.getLong(KEY_FILE_SIZE_MB, 0L)
         val videoKey = inputData.getString(KEY_VIDEO_KEY).orEmpty()
         val videoStreamUrl = inputData.getString(KEY_STREAM_URL).orEmpty()
+        val subtitleKey = inputData.getString(KEY_SUBTITLE_KEY).orEmpty()
+        val subtitleUrl = inputData.getString(KEY_SUBTITLE_URL).orEmpty()
         val coverUrl = inputData.getString(KEY_COVER_URL).orEmpty()
 
         val userId = inputData.getString(KEY_USER_ID) ?: com.example.data.local.SessionManager(context).getSession()?.uid.orEmpty()
@@ -96,6 +99,7 @@ class EpisodeDownloadWorker(
                 bytes = completedBytes,
                 localPath = safeFile.absolutePath
             )
+            syncEpisodeSubtitleSidecar(cleanUser, movieId, episodeId, subtitleKey, subtitleUrl)
             val successData = workDataOf(
                 KEY_EPISODE_ID to episodeId,
                 KEY_MOVIE_ID to movieId,
@@ -134,6 +138,7 @@ class EpisodeDownloadWorker(
                     lastVerifiedAt = System.currentTimeMillis()
                 )
                 downloadDao.insertOrUpdate(entity)
+                syncEpisodeSubtitleSidecar(cleanUser, movieId, episodeId, subtitleKey, subtitleUrl)
                 val successData = workDataOf(
                     KEY_EPISODE_ID to episodeId,
                     KEY_MOVIE_ID to movieId,
@@ -254,6 +259,7 @@ class EpisodeDownloadWorker(
                 bytes = finalBytes,
                 localPath = finalFile.absolutePath
             )
+            syncEpisodeSubtitleSidecar(cleanUser, movieId, episodeId, subtitleKey, subtitleUrl)
 
             // Final notification
             notifyCompleted(notificationId, displayTitle)
@@ -528,6 +534,57 @@ class EpisodeDownloadWorker(
         return candidates
     }
 
+    private fun syncEpisodeSubtitleSidecar(
+        cleanUser: String,
+        movieId: String,
+        episodeId: String,
+        subtitleKey: String,
+        subtitleUrl: String
+    ) {
+        try {
+            if (OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, cleanUser, movieId, episodeId) != null) {
+                return
+            }
+            val existingAny = OfflineStoragePaths.findExistingSubtitleAnyAccount(context, movieId, episodeId)
+            if (existingAny != null && existingAny.exists()) {
+                val ext = if (existingAny.name.endsWith(".vtt", true)) "vtt" else "srt"
+                val target = OfflineStoragePaths.getPrimarySubtitleTargetFile(context, cleanUser, movieId, episodeId, ext)
+                target.parentFile?.mkdirs()
+                existingAny.copyTo(target, overwrite = true)
+                return
+            }
+
+            val cleanKey = R2UrlUtils.extractKeyFromAnyUrl(subtitleKey.ifBlank { subtitleUrl })
+            val resolvedUrl = when {
+                cleanKey.isNotBlank() -> R2UrlUtils.buildUrl(cleanKey)
+                subtitleUrl.startsWith("http://") || subtitleUrl.startsWith("https://") -> subtitleUrl
+                else -> ""
+            }
+            if (resolvedUrl.isBlank() || (!resolvedUrl.startsWith("http://") && !resolvedUrl.startsWith("https://"))) {
+                return
+            }
+
+            val req = Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", "MovieRoom-WorkManagerSubtitle/1.0")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val text = resp.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
+                if (text.isBlank()) return@use
+                val ext = SubtitleUtils.guessExtension(resolvedUrl, text)
+                val target = OfflineStoragePaths.getPrimarySubtitleTargetFile(context, cleanUser, movieId, episodeId, ext)
+                target.parentFile?.mkdirs()
+                val validation = SubtitleUtils.validateAndInspect(text, resolvedUrl)
+                val content = if (validation.isValid) validation.normalizedContent else SubtitleUtils.stripBomAndNormalizeLineEndings(text)
+                target.writeText(content, Charsets.UTF_8)
+                Log.d(TAG, "Cached episode subtitle sidecar: ${target.absolutePath}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Episode subtitle sidecar sync skipped: ${e.message}")
+        }
+    }
+
     private fun createForegroundInfo(
         notificationId: Int,
         title: String,
@@ -628,6 +685,8 @@ class EpisodeDownloadWorker(
         const val KEY_FILE_SIZE_MB = "file_size_mb"
         const val KEY_VIDEO_KEY = "video_key"
         const val KEY_STREAM_URL = "video_stream_url"
+        const val KEY_SUBTITLE_KEY = "subtitle_key"
+        const val KEY_SUBTITLE_URL = "subtitle_url"
         const val KEY_COVER_URL = "cover_url"
 
         // Progress / Output Keys
@@ -640,6 +699,9 @@ class EpisodeDownloadWorker(
         const val KEY_ERROR_MESSAGE = "error_message"
 
         fun createInputData(movie: Movie, episode: Episode, userId: String = ""): Data {
+            val isS1E1 = episode.seasonNumber == 1 && episode.episodeNumber == 1
+            val effSubKey = episode.subtitleKey.ifBlank { if (isS1E1) movie.subtitleKey else "" }
+            val effSubUrl = episode.subtitleUrl.ifBlank { if (isS1E1) movie.subtitleUrl else "" }
             return workDataOf(
                 KEY_USER_ID to userId,
                 KEY_EPISODE_ID to episode.id,
@@ -651,6 +713,8 @@ class EpisodeDownloadWorker(
                 KEY_FILE_SIZE_MB to episode.fileSizeMb,
                 KEY_VIDEO_KEY to episode.videoKey,
                 KEY_STREAM_URL to episode.videoStreamUrl,
+                KEY_SUBTITLE_KEY to effSubKey,
+                KEY_SUBTITLE_URL to effSubUrl,
                 KEY_COVER_URL to movie.coverUrl
             )
         }

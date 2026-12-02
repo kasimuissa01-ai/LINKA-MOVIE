@@ -10,7 +10,10 @@ data class Episode(
     val videoKey: String = "",
     val videoStreamUrl: String = "",
     val durationMinutes: Int = 45,
-    val fileSizeMb: Long = 250L
+    val fileSizeMb: Long = 250L,
+    val subtitleKey: String = "",
+    val subtitleUrl: String = "",
+    val subtitleLanguage: String = "en"
 )
 
 data class Movie(
@@ -34,7 +37,10 @@ data class Movie(
     val isSwahiliTranslated: Boolean = true,
     val phoneNumber: String = "",
     val country: String = "USA",
-    val isTrending: Boolean = false
+    val isTrending: Boolean = false,
+    val subtitleKey: String = "",
+    val subtitleUrl: String = "",
+    val subtitleLanguage: String = "en"
 )
 
 enum class DownloadStatus {

@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import com.example.data.download.OfflineDownloadManager
+import com.example.data.download.OfflineStoragePaths
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.MovieDao
@@ -25,6 +26,7 @@ import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
 import com.example.util.MovieCoverUtils
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -359,7 +361,8 @@ class MovieRepository(
                 val remoteIds = combinedRemote.map { it.id }.toSet()
 
                 // Insert / update verified movies with smart preservation of existing local episodes and covers
-                combinedRemote.forEach { movie ->
+                val syncBaseMillis = System.currentTimeMillis()
+                combinedRemote.forEachIndexed { index, movie ->
                     val existingLocal = movieDao.getMovieById(movie.id)?.toDomain()
 
                     val canonicalKey = R2UrlUtils.extractCleanVideoKey(
@@ -382,7 +385,17 @@ class MovieRepository(
                         movie.episodes.isNotEmpty() && existingLocal?.episodes?.isNotEmpty() == true -> {
                             val epMap = existingLocal.episodes.associateBy { "${it.seasonNumber}_${it.episodeNumber}" }.toMutableMap()
                             movie.episodes.forEach { ep ->
-                                epMap["${ep.seasonNumber}_${ep.episodeNumber}"] = ep
+                                val key = "${ep.seasonNumber}_${ep.episodeNumber}"
+                                val localEp = epMap[key]
+                                epMap[key] = if (ep.subtitleKey.isBlank() && ep.subtitleUrl.isBlank() && localEp != null && (localEp.subtitleKey.isNotBlank() || localEp.subtitleUrl.isNotBlank())) {
+                                    ep.copy(
+                                        subtitleKey = localEp.subtitleKey,
+                                        subtitleUrl = localEp.subtitleUrl,
+                                        subtitleLanguage = localEp.subtitleLanguage.ifBlank { "en" }
+                                    )
+                                } else {
+                                    ep
+                                }
                             }
                             epMap.values.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
                         }
@@ -432,12 +445,39 @@ class MovieRepository(
                         )
                     } else effectiveEpisodes
 
+                    val rawSubCandidate = when {
+                        movie.subtitleKey.isNotBlank() -> movie.subtitleKey
+                        movie.subtitleUrl.isNotBlank() -> movie.subtitleUrl
+                        existingLocal?.subtitleKey?.isNotBlank() == true -> existingLocal.subtitleKey
+                        existingLocal?.subtitleUrl?.isNotBlank() == true -> existingLocal.subtitleUrl
+                        else -> ""
+                    }
+                    val canonicalSubKey = if (rawSubCandidate.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(rawSubCandidate)) {
+                        R2UrlUtils.extractKeyFromAnyUrl(rawSubCandidate)
+                    } else ""
+                    val canonicalSubUrl = when {
+                        canonicalSubKey.isNotBlank() -> R2UrlUtils.buildUrl(canonicalSubKey)
+                        rawSubCandidate.isNotBlank() -> rawSubCandidate
+                        else -> ""
+                    }
+                    val effectiveSubLang = movie.subtitleLanguage.ifBlank { existingLocal?.subtitleLanguage ?: "en" }.ifBlank { "en" }
+
+                    val effectiveUploadDate = when {
+                        movie.uploadDate > 0L -> movie.uploadDate
+                        existingLocal != null && existingLocal.uploadDate > 0L -> existingLocal.uploadDate
+                        else -> syncBaseMillis - index
+                    }
+
                     val verifiedMovie = movie.copy(
                         videoKey = canonicalKey,
                         coverKey = canonicalCoverKey,
                         videoStreamUrl = canonicalStream,
                         coverUrl = canonicalCover,
                         uploadStatus = "completed",
+                        uploadDate = effectiveUploadDate,
+                        subtitleKey = canonicalSubKey,
+                        subtitleUrl = canonicalSubUrl,
+                        subtitleLanguage = effectiveSubLang,
                         episodes = finalEpisodes
                     )
                     movieDao.insertMovie(MovieEntity.fromDomain(verifiedMovie))
@@ -467,20 +507,54 @@ class MovieRepository(
     fun searchMovies(query: String): Flow<List<Movie>> =
         movieDao.searchMovies(query).map { list -> list.map { it.toDomain() } }
 
-    suspend fun insertMovie(movie: Movie) = withContext(Dispatchers.IO) {
+    private fun canonicalizeMovieForPersistence(movie: Movie): Movie {
         val canonicalKey = R2UrlUtils.extractCleanVideoKey(movie.videoKey, movie.videoStreamUrl)
         val canonicalCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.coverKey.isNotBlank()) movie.coverKey else movie.coverUrl)
         val canonicalStream = if (canonicalKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalKey) else movie.videoStreamUrl
         val canonicalCover = if (canonicalCoverKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalCoverKey) else movie.coverUrl.ifBlank { MovieCoverUtils.resolveCoverUrl(movie.title, "", movie.genres) }
 
-        val canonicalMovie = movie.copy(
+        val rawSub = movie.subtitleKey.ifBlank { movie.subtitleUrl }
+        val isLocalSub = SubtitleUtils.isLocalSubtitleUri(rawSub)
+        val canonicalSubKey = if (rawSub.isNotBlank() && !isLocalSub) R2UrlUtils.extractKeyFromAnyUrl(rawSub) else ""
+        val canonicalSubUrl = when {
+            canonicalSubKey.isNotBlank() -> R2UrlUtils.buildUrl(canonicalSubKey)
+            movie.subtitleUrl.isNotBlank() -> movie.subtitleUrl
+            else -> ""
+        }
+
+        val canonicalEpisodes = movie.episodes
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+            .map { ep ->
+                val rawEpSub = ep.subtitleKey.ifBlank { ep.subtitleUrl }
+                val isEpLocalSub = SubtitleUtils.isLocalSubtitleUri(rawEpSub)
+                val epSubKey = if (rawEpSub.isNotBlank() && !isEpLocalSub) R2UrlUtils.extractKeyFromAnyUrl(rawEpSub) else ""
+                val epSubUrl = when {
+                    epSubKey.isNotBlank() -> R2UrlUtils.buildUrl(epSubKey)
+                    ep.subtitleUrl.isNotBlank() -> ep.subtitleUrl
+                    else -> ""
+                }
+                ep.copy(
+                    subtitleKey = epSubKey,
+                    subtitleUrl = epSubUrl,
+                    subtitleLanguage = ep.subtitleLanguage.ifBlank { "en" }
+                )
+            }
+
+        return movie.copy(
             videoKey = canonicalKey,
             coverKey = canonicalCoverKey,
             videoStreamUrl = canonicalStream,
             coverUrl = canonicalCover,
+            subtitleKey = canonicalSubKey,
+            subtitleUrl = canonicalSubUrl,
+            subtitleLanguage = movie.subtitleLanguage.ifBlank { "en" },
             uploadStatus = movie.uploadStatus.ifBlank { "completed" },
-            episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+            episodes = canonicalEpisodes
         )
+    }
+
+    suspend fun insertMovie(movie: Movie) = withContext(Dispatchers.IO) {
+        val canonicalMovie = canonicalizeMovieForPersistence(movie)
 
         movieDao.insertMovie(MovieEntity.fromDomain(canonicalMovie))
         firestoreService.saveMovie(canonicalMovie)
@@ -492,19 +566,7 @@ class MovieRepository(
     }
 
     suspend fun updateMovie(movie: Movie) = withContext(Dispatchers.IO) {
-        val canonicalKey = R2UrlUtils.extractCleanVideoKey(movie.videoKey, movie.videoStreamUrl)
-        val canonicalCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.coverKey.isNotBlank()) movie.coverKey else movie.coverUrl)
-        val canonicalStream = if (canonicalKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalKey) else movie.videoStreamUrl
-        val canonicalCover = if (canonicalCoverKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalCoverKey) else movie.coverUrl.ifBlank { MovieCoverUtils.resolveCoverUrl(movie.title, "", movie.genres) }
-
-        val canonicalMovie = movie.copy(
-            videoKey = canonicalKey,
-            coverKey = canonicalCoverKey,
-            videoStreamUrl = canonicalStream,
-            coverUrl = canonicalCover,
-            uploadStatus = movie.uploadStatus.ifBlank { "completed" },
-            episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
-        )
+        val canonicalMovie = canonicalizeMovieForPersistence(movie)
 
         movieDao.updateMovie(MovieEntity.fromDomain(canonicalMovie))
         firestoreService.saveMovie(canonicalMovie)
@@ -686,6 +748,69 @@ class MovieRepository(
         }
 
         return@withContext resolveOnlineStreamUri(movie)
+    }
+
+    /**
+     * Resolves subtitle URI (.srt / .vtt) for a movie or episode:
+     * 1. Verified offline sidecar subtitle cached on internal storage
+     * 2. Local content:// or file:// URI if newly selected before upload
+     * 3. Canonical Cloudflare R2 CDN URL (with S1E1 fallback to movie subtitle if needed)
+     */
+    suspend fun resolveSubtitleUri(
+        movie: Movie,
+        context: Context,
+        episodeId: String? = null
+    ): String = withContext(Dispatchers.IO) {
+        val currentUid = _userSession.value.uid
+        val effectiveEp = if (!episodeId.isNullOrBlank()) {
+            movie.episodes.firstOrNull { it.id == episodeId }
+        } else if (movie.episodes.isNotEmpty()) {
+            movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })).firstOrNull()
+        } else null
+
+        val epIdToUse = effectiveEp?.id ?: episodeId
+        val allowWholeMovieFallback = episodeId.isNullOrBlank() ||
+            episodeId.startsWith("synth_s1_e1_") ||
+            (effectiveEp != null && effectiveEp.seasonNumber == 1 && effectiveEp.episodeNumber == 1)
+
+        // 1. Offline sidecar cached alongside downloaded video
+        val offlineSubFile = (if (!epIdToUse.isNullOrBlank()) {
+            OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, currentUid, movie.id, epIdToUse)
+        } else null) ?: if (allowWholeMovieFallback) {
+            OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, currentUid, movie.id, null)
+        } else null
+
+        if (offlineSubFile != null) {
+            return@withContext android.net.Uri.fromFile(offlineSubFile).toString()
+        }
+
+        // 2. Resolve episode vs main movie subtitle key/URL
+        val rawSubKey = when {
+            effectiveEp != null && effectiveEp.subtitleKey.isNotBlank() -> effectiveEp.subtitleKey
+            effectiveEp != null && effectiveEp.subtitleUrl.isNotBlank() -> ""
+            effectiveEp == null || allowWholeMovieFallback -> movie.subtitleKey
+            else -> ""
+        }
+        val rawSubUrl = when {
+            effectiveEp != null && effectiveEp.subtitleUrl.isNotBlank() -> effectiveEp.subtitleUrl
+            effectiveEp != null && effectiveEp.subtitleKey.isNotBlank() -> ""
+            effectiveEp == null || allowWholeMovieFallback -> movie.subtitleUrl
+            else -> ""
+        }
+
+        val candidate = rawSubKey.ifBlank { rawSubUrl }.trim()
+        if (candidate.isBlank()) return@withContext ""
+
+        if (SubtitleUtils.isLocalSubtitleUri(candidate)) {
+            return@withContext candidate
+        }
+
+        val cleanKey = R2UrlUtils.extractKeyFromAnyUrl(candidate)
+        return@withContext when {
+            cleanKey.isNotBlank() -> R2UrlUtils.buildUrl(cleanKey)
+            candidate.startsWith("http://") || candidate.startsWith("https://") -> candidate
+            else -> ""
+        }
     }
 
     suspend fun resolveEpisodeOnlineStreamUri(movie: Movie, episode: Episode, excludeUrl: String = ""): String = withContext(Dispatchers.IO) {
@@ -917,6 +1042,22 @@ class MovieRepository(
         return r2UploadManager.uploadImage(
             context = context,
             uri = imageUri,
+            customFilename = customFilename
+        )
+    }
+
+    /**
+     * Uploads an English subtitle file (.srt or .vtt) directly to Cloudflare R2 via Render presigned URL.
+     * Returns the pure R2 object key (e.g. "subtitles/1790123456-sub.srt").
+     */
+    suspend fun uploadMovieSubtitleWithRender(
+        context: Context,
+        subtitleUri: android.net.Uri,
+        customFilename: String? = null
+    ): String {
+        return r2UploadManager.uploadSubtitle(
+            context = context,
+            uri = subtitleUri,
             customFilename = customFilename
         )
     }

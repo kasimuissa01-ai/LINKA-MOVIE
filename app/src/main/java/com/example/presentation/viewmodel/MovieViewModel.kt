@@ -36,7 +36,8 @@ data class MovieUiState(
 )
 
 class MovieViewModel(
-    private val repository: MovieRepository
+    private val repository: MovieRepository,
+    autoRefresh: Boolean = true
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -51,11 +52,13 @@ class MovieViewModel(
     private val _selectedYear = MutableStateFlow<Int?>(null)
     val selectedYear = _selectedYear.asStateFlow()
 
-    private val _isRefreshing = MutableStateFlow(true)
+    private val _isRefreshing = MutableStateFlow(autoRefresh)
     val isRefreshing = _isRefreshing.asStateFlow()
 
     init {
-        refreshCatalog()
+        if (autoRefresh) {
+            refreshCatalog()
+        }
     }
 
     fun refreshCatalog() {
@@ -94,16 +97,26 @@ class MovieViewModel(
         val genre = filters.genre
         val country = filters.country
         val year = filters.year
-        val allMovies = rawAllMovies.map { movie ->
-            if (movie.episodes.isNotEmpty()) {
-                movie.copy(episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })))
-            } else movie
-        }
-        val featured = rawFeatured.map { movie ->
-            if (movie.episodes.isNotEmpty()) {
-                movie.copy(episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })))
-            } else movie
-        }
+        fun sortNewestFirst(list: List<Movie>): List<Movie> = list.sortedWith(
+            compareByDescending<Movie> { it.uploadDate }
+                .thenByDescending { it.releaseYear }
+                .thenByDescending { it.rating }
+        )
+
+        val allMovies = sortNewestFirst(
+            rawAllMovies.map { movie ->
+                if (movie.episodes.isNotEmpty()) {
+                    movie.copy(episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })))
+                } else movie
+            }
+        )
+        val featured = sortNewestFirst(
+            rawFeatured.map { movie ->
+                if (movie.episodes.isNotEmpty()) {
+                    movie.copy(episodes = movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })))
+                } else movie
+            }
+        )
 
         val filteredForSearch = allMovies.filter { movie ->
             val matchesQuery = query.isBlank() ||
@@ -128,8 +141,8 @@ class MovieViewModel(
         val trending = if (explicitlyTrending.isNotEmpty()) {
             explicitlyTrending
         } else {
-            // Graceful fallback to top-rated / featured if admin hasn't toggled specific movies yet
-            (featured + allMovies.sortedByDescending { it.rating }).distinctBy { it.id }.take(10)
+            // Graceful fallback to featured / newest if admin hasn't toggled specific movies yet
+            (featured + allMovies).distinctBy { it.id }.take(10)
         }
 
         // Dedicated Swahili Translated Movies
@@ -178,33 +191,26 @@ class MovieViewModel(
         val remainingUnassigned = allMovies.filter { it.id !in usedInGenres }
         val drama = dramaMatches + remainingUnassigned
 
-        fun sortShelf(list: List<Movie>): List<Movie> = list.sortedWith(
-            compareByDescending<Movie> { it.isTrending }
-                .thenByDescending { it.releaseYear }
-                .thenByDescending { it.uploadDate }
-                .thenByDescending { it.rating }
-        )
-
         MovieUiState(
             featuredMovies = featured.ifEmpty { allMovies.take(3) },
             allMovies = allMovies,
-            trendingMovies = sortShelf(trending),
-            popularMovies = sortShelf(trending),
-            swahiliMovies = sortShelf(swahiliTranslated),
-            untranslatedMovies = sortShelf(untranslated),
-            zombieMovies = sortShelf(zombies),
-            romanceMovies = sortShelf(romance),
-            actionMovies = sortShelf(action),
-            horrorMovies = sortShelf(horror),
-            comedyMovies = sortShelf(comedy),
-            animationMovies = sortShelf(animation),
-            sciFiMovies = sortShelf(sciFi),
-            dramaMovies = sortShelf(drama),
+            trendingMovies = sortNewestFirst(trending),
+            popularMovies = sortNewestFirst(trending),
+            swahiliMovies = sortNewestFirst(swahiliTranslated),
+            untranslatedMovies = sortNewestFirst(untranslated),
+            zombieMovies = sortNewestFirst(zombies),
+            romanceMovies = sortNewestFirst(romance),
+            actionMovies = sortNewestFirst(action),
+            horrorMovies = sortNewestFirst(horror),
+            comedyMovies = sortNewestFirst(comedy),
+            animationMovies = sortNewestFirst(animation),
+            sciFiMovies = sortNewestFirst(sciFi),
+            dramaMovies = sortNewestFirst(drama),
             selectedGenre = genre,
             selectedCountry = country,
             selectedYear = year,
             searchQuery = query,
-            searchResults = sortShelf(filteredForSearch),
+            searchResults = sortNewestFirst(filteredForSearch),
             isLoading = false
         )
     }

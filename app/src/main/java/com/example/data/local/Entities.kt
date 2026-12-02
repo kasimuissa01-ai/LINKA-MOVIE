@@ -36,14 +36,19 @@ data class MovieEntity(
     val isSwahiliTranslated: Boolean = true,
     val phoneNumber: String = "",
     val country: String = "USA",
-    val isTrending: Boolean = false
+    val isTrending: Boolean = false,
+    @ColumnInfo(defaultValue = "") val subtitleKey: String = "",
+    @ColumnInfo(defaultValue = "") val subtitleUrl: String = "",
+    @ColumnInfo(defaultValue = "en") val subtitleLanguage: String = "en"
 ) {
     fun toDomain(): Movie {
         val parsedGenres = if (genres.isBlank()) emptyList() else genres.split(",").map { it.trim() }
         val cleanVideoKey = R2UrlUtils.extractCleanVideoKey(videoKey, videoStreamUrl)
         val cleanCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (coverKey.isNotBlank()) coverKey else coverUrl)
+        val cleanSubKey = R2UrlUtils.extractKeyFromAnyUrl(if (subtitleKey.isNotBlank()) subtitleKey else subtitleUrl)
         val resolvedStreamUrl = if (cleanVideoKey.isNotBlank()) R2UrlUtils.buildUrl(cleanVideoKey) else videoStreamUrl
         val resolvedCoverUrl = if (cleanCoverKey.isNotBlank()) R2UrlUtils.buildUrl(cleanCoverKey) else coverUrl
+        val resolvedSubUrl = if (cleanSubKey.isNotBlank()) R2UrlUtils.buildUrl(cleanSubKey) else subtitleUrl
 
         val parsedEpisodes = if (episodesJson.isBlank()) {
             emptyList()
@@ -55,6 +60,10 @@ data class MovieEntity(
                     val obj = array.getJSONObject(i)
                     val epVideoKey = R2UrlUtils.extractCleanVideoKey(obj.optString("videoKey", ""), obj.optString("videoStreamUrl", ""))
                     val epStreamUrl = if (epVideoKey.isNotBlank()) R2UrlUtils.buildUrl(epVideoKey) else obj.optString("videoStreamUrl", "")
+                    val rawEpSubKey = obj.optString("subtitleKey", "")
+                    val rawEpSubUrl = obj.optString("subtitleUrl", "")
+                    val epSubKey = R2UrlUtils.extractKeyFromAnyUrl(rawEpSubKey.ifBlank { rawEpSubUrl })
+                    val epSubUrl = if (epSubKey.isNotBlank()) R2UrlUtils.buildUrl(epSubKey) else rawEpSubUrl
                     list.add(
                         Episode(
                             id = obj.optString("id", "${id}_ep_${i + 1}"),
@@ -66,7 +75,10 @@ data class MovieEntity(
                             videoKey = epVideoKey,
                             videoStreamUrl = epStreamUrl,
                             durationMinutes = obj.optInt("durationMinutes", 45),
-                            fileSizeMb = obj.optLong("fileSizeMb", 250L)
+                            fileSizeMb = obj.optLong("fileSizeMb", 250L),
+                            subtitleKey = epSubKey,
+                            subtitleUrl = epSubUrl,
+                            subtitleLanguage = obj.optString("subtitleLanguage", "en").ifBlank { "en" }
                         )
                     )
                 }
@@ -97,7 +109,10 @@ data class MovieEntity(
             isSwahiliTranslated = isSwahiliTranslated,
             phoneNumber = phoneNumber,
             country = country.ifBlank { "USA" },
-            isTrending = isTrending
+            isTrending = isTrending,
+            subtitleKey = cleanSubKey,
+            subtitleUrl = resolvedSubUrl,
+            subtitleLanguage = subtitleLanguage.ifBlank { "en" }
         )
     }
 
@@ -105,9 +120,14 @@ data class MovieEntity(
         fun fromDomain(movie: Movie): MovieEntity {
             val cleanVideoKey = R2UrlUtils.extractCleanVideoKey(movie.videoKey, movie.videoStreamUrl)
             val cleanCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.coverKey.isNotBlank()) movie.coverKey else movie.coverUrl)
+            val cleanSubKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.subtitleKey.isNotBlank()) movie.subtitleKey else movie.subtitleUrl)
+            val resolvedSubUrl = if (movie.subtitleUrl.isNotBlank()) movie.subtitleUrl else R2UrlUtils.buildUrl(cleanSubKey)
+
             val episodesJsonString = if (movie.episodes.isNotEmpty()) {
                 val array = JSONArray()
                 for (ep in movie.episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))) {
+                    val epSubKey = R2UrlUtils.extractKeyFromAnyUrl(if (ep.subtitleKey.isNotBlank()) ep.subtitleKey else ep.subtitleUrl)
+                    val epSubUrl = if (ep.subtitleUrl.isNotBlank()) ep.subtitleUrl else R2UrlUtils.buildUrl(epSubKey)
                     val epObj = JSONObject().apply {
                         put("id", ep.id)
                         put("movieId", ep.movieId)
@@ -119,6 +139,9 @@ data class MovieEntity(
                         put("videoStreamUrl", ep.videoStreamUrl)
                         put("durationMinutes", ep.durationMinutes)
                         put("fileSizeMb", ep.fileSizeMb)
+                        put("subtitleKey", epSubKey)
+                        put("subtitleUrl", epSubUrl)
+                        put("subtitleLanguage", ep.subtitleLanguage.ifBlank { "en" })
                     }
                     array.put(epObj)
                 }
@@ -146,7 +169,10 @@ data class MovieEntity(
                 isSwahiliTranslated = movie.isSwahiliTranslated,
                 phoneNumber = movie.phoneNumber,
                 country = movie.country.ifBlank { "USA" },
-                isTrending = movie.isTrending
+                isTrending = movie.isTrending,
+                subtitleKey = cleanSubKey,
+                subtitleUrl = resolvedSubUrl,
+                subtitleLanguage = movie.subtitleLanguage.ifBlank { "en" }
             )
         }
     }

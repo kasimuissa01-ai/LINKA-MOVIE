@@ -5,6 +5,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.remote.SubtitleSearchResult
+import com.example.data.remote.SubtitleSearchService
 import com.example.data.remote.TmdbMovieResult
 import com.example.data.remote.TmdbService
 import com.example.data.repository.MovieRepository
@@ -13,6 +15,7 @@ import com.example.domain.model.Movie
 import com.example.domain.model.UploadSession
 import com.example.util.MovieCoverUtils
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +38,8 @@ data class UploadProgressState(
 
 class AdminViewModel(
     private val repository: MovieRepository,
-    private val tmdbService: TmdbService = TmdbService()
+    private val tmdbService: TmdbService = TmdbService(),
+    private val subtitleSearchService: SubtitleSearchService = SubtitleSearchService()
 ) : ViewModel() {
 
     val movies: StateFlow<List<Movie>> = repository.getAllMovies()
@@ -57,7 +61,24 @@ class AdminViewModel(
     private val _isSearchingTmdb = MutableStateFlow(false)
     val isSearchingTmdb: StateFlow<Boolean> = _isSearchingTmdb.asStateFlow()
 
+    // Online Subtitle Search states (SubDL / OpenSubtitles)
+    private val _subtitleSearchResults = MutableStateFlow<List<SubtitleSearchResult>>(emptyList())
+    val subtitleSearchResults: StateFlow<List<SubtitleSearchResult>> = _subtitleSearchResults.asStateFlow()
+
+    private val _isSearchingSubtitles = MutableStateFlow(false)
+    val isSearchingSubtitles: StateFlow<Boolean> = _isSearchingSubtitles.asStateFlow()
+
+    private val _isDownloadingSubtitle = MutableStateFlow(false)
+    val isDownloadingSubtitle: StateFlow<Boolean> = _isDownloadingSubtitle.asStateFlow()
+
+    private val _subtitleSearchMessage = MutableStateFlow<String?>(null)
+    val subtitleSearchMessage: StateFlow<String?> = _subtitleSearchMessage.asStateFlow()
+
+    val hasSubtitleApiKeys: Boolean
+        get() = subtitleSearchService.hasConfiguredProvider()
+
     private var tmdbSearchJob: Job? = null
+    private var subtitleSearchJob: Job? = null
     private var activeUploadJob: Job? = null
 
     // Render Backend Connection Status (null = untested, true = online, false = offline)
@@ -122,6 +143,95 @@ class AdminViewModel(
         _isSearchingTmdb.value = false
     }
 
+    fun searchOnlineSubtitles(
+        title: String,
+        tmdbId: Int? = null,
+        seasonNumber: Int? = null,
+        episodeNumber: Int? = null
+    ) {
+        subtitleSearchJob?.cancel()
+        subtitleSearchJob = viewModelScope.launch {
+            _isSearchingSubtitles.value = true
+            _subtitleSearchMessage.value = null
+            try {
+                val resp = subtitleSearchService.searchEnglishSubtitles(
+                    title = title,
+                    tmdbId = tmdbId,
+                    seasonNumber = seasonNumber,
+                    episodeNumber = episodeNumber
+                )
+                _subtitleSearchResults.value = resp.results
+                _subtitleSearchMessage.value = resp.statusMessage
+            } catch (e: Exception) {
+                _subtitleSearchResults.value = emptyList()
+                _subtitleSearchMessage.value = e.message ?: "Subtitle search failed."
+            } finally {
+                _isSearchingSubtitles.value = false
+            }
+        }
+    }
+
+    fun downloadOnlineSubtitle(
+        context: Context,
+        candidate: SubtitleSearchResult,
+        episodeNumberHint: Int? = null,
+        onSuccess: (Uri, String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isDownloadingSubtitle.value = true
+            try {
+                val preparedFile = subtitleSearchService.downloadSubtitleToFile(
+                    context = context,
+                    candidate = candidate,
+                    episodeNumberHint = episodeNumberHint
+                )
+                val uri = Uri.fromFile(preparedFile)
+                val text = preparedFile.readText(Charsets.UTF_8)
+                val validation = SubtitleUtils.validateAndInspect(text, preparedFile.name)
+                val label = "${candidate.provider.displayName} • ${validation.summaryText()}"
+                onSuccess(uri, label)
+            } catch (e: Exception) {
+                onError(e.message ?: "Failed to download subtitle.")
+            } finally {
+                _isDownloadingSubtitle.value = false
+            }
+        }
+    }
+
+    fun clearSubtitleSearch() {
+        subtitleSearchJob?.cancel()
+        _subtitleSearchResults.value = emptyList()
+        _subtitleSearchMessage.value = null
+        _isSearchingSubtitles.value = false
+    }
+
+    private suspend fun resolveAndUploadSubtitleIfNeeded(
+        context: Context,
+        rawSubUrlOrKey: String,
+        explicitUri: Uri? = null,
+        filenameBase: String
+    ): Pair<String, String> {
+        val trimmed = rawSubUrlOrKey.trim()
+        val uriToUpload: Uri? = explicitUri ?: if (trimmed.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(trimmed)) {
+            SubtitleUtils.normalizeUri(trimmed)
+        } else null
+
+        if (uriToUpload != null) {
+            val uploadedKey = repository.uploadMovieSubtitleWithRender(
+                context = context,
+                subtitleUri = uriToUpload,
+                customFilename = filenameBase
+            )
+            return uploadedKey to R2UrlUtils.buildUrl(uploadedKey)
+        }
+
+        if (trimmed.isBlank()) return "" to ""
+        val key = R2UrlUtils.extractKeyFromAnyUrl(trimmed)
+        val url = if (key.isNotBlank()) R2UrlUtils.buildUrl(key) else trimmed
+        return key to url
+    }
+
     fun addMovieWithMultipartUpload(
         context: android.content.Context,
         title: String,
@@ -137,7 +247,10 @@ class AdminViewModel(
         episodeUris: Map<String, android.net.Uri> = emptyMap(),
         isSwahiliTranslated: Boolean = true,
         country: String = "USA",
-        isTrending: Boolean = false
+        isTrending: Boolean = false,
+        subtitleUrl: String = "",
+        subtitleLanguage: String = "en",
+        episodeSubtitleUris: Map<String, android.net.Uri> = emptyMap()
     ) {
         val movieId = "m_adm_${UUID.randomUUID().toString().take(6)}"
         val sanitizedTitle = title.lowercase().replace(Regex("[^a-z0-9]"), "_").replace(Regex("_+"), "_")
@@ -145,6 +258,16 @@ class AdminViewModel(
         val cleanStream = streamUrl.trim().takeIf {
             !it.contains("bunny/trailer.mp4") && !it.contains("BigBuckBunny.mp4")
         } ?: ""
+        val cleanSubLang = subtitleLanguage.ifBlank { "en" }
+        val rawSubTrimmed = subtitleUrl.trim()
+        val initialSubKey = if (rawSubTrimmed.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(rawSubTrimmed)) {
+            R2UrlUtils.extractKeyFromAnyUrl(rawSubTrimmed)
+        } else ""
+        val initialSubUrl = when {
+            initialSubKey.isNotBlank() -> R2UrlUtils.buildUrl(initialSubKey)
+            rawSubTrimmed.isNotBlank() -> rawSubTrimmed
+            else -> ""
+        }
 
         val newMovie = Movie(
             id = movieId,
@@ -166,7 +289,10 @@ class AdminViewModel(
             isSwahiliTranslated = isSwahiliTranslated,
             phoneNumber = repository.userSession.value.phoneNumber,
             country = country.ifBlank { "USA" },
-            isTrending = isTrending
+            isTrending = isTrending,
+            subtitleKey = initialSubKey,
+            subtitleUrl = initialSubUrl,
+            subtitleLanguage = cleanSubLang
         )
 
         activeUploadJob?.cancel()
@@ -205,8 +331,37 @@ class AdminViewModel(
                 coverUrl = effectiveCoverUrl
             )
 
+            // Upload movie-level English subtitle to R2 if a local file was attached
+            var effectiveSubKey = movieWithCover.subtitleKey
+            var effectiveSubUrl = movieWithCover.subtitleUrl
+            if (rawSubTrimmed.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(rawSubTrimmed)) {
+                try {
+                    _uploadState.value = UploadProgressState(
+                        isUploading = true,
+                        overallProgress = 0.04f,
+                        statusMessage = "Uploading English subtitle to Cloudflare R2..."
+                    )
+                    val ext = SubtitleUtils.guessExtension(rawSubTrimmed)
+                    val (subKey, subUrl) = resolveAndUploadSubtitleIfNeeded(
+                        context = context,
+                        rawSubUrlOrKey = rawSubTrimmed,
+                        filenameBase = "${sanitizedTitle}_en.$ext"
+                    )
+                    effectiveSubKey = subKey
+                    effectiveSubUrl = subUrl
+                } catch (e: Exception) {
+                    Log.w("AdminViewModel", "Movie subtitle R2 upload warning: ${e.message}")
+                }
+            }
+
+            val movieWithSubtitle = movieWithCover.copy(
+                subtitleKey = effectiveSubKey,
+                subtitleUrl = effectiveSubUrl,
+                subtitleLanguage = cleanSubLang
+            )
+
             // Upload any local episode video files attached to episodes
-            var processedEpisodes = movieWithCover.episodes
+            var processedEpisodes = movieWithSubtitle.episodes
             val pendingEpisodeUploads = processedEpisodes.mapIndexedNotNull { index, ep ->
                 val uri = episodeUris[ep.id] ?: if (ep.videoStreamUrl.startsWith("content://") || ep.videoStreamUrl.startsWith("file://")) {
                     try { android.net.Uri.parse(ep.videoStreamUrl) } catch (_: Exception) { null }
@@ -214,7 +369,7 @@ class AdminViewModel(
                 if (uri != null) Triple(index, ep, uri) else null
             }
 
-            if (pendingEpisodeUploads.isNotEmpty() && context != null) {
+            if (pendingEpisodeUploads.isNotEmpty()) {
                 val totalEpUploads = pendingEpisodeUploads.size
                 val mutableEps = processedEpisodes.toMutableList()
                 pendingEpisodeUploads.forEachIndexed { uploadIdx, (epIdx, ep, uri) ->
@@ -249,7 +404,34 @@ class AdminViewModel(
                 processedEpisodes = mutableEps
             }
 
-            val movieWithEpisodes = movieWithCover.copy(episodes = processedEpisodes)
+            // Upload any local episode subtitles to Cloudflare R2
+            val finalSubProcessedEpisodes = processedEpisodes.map { ep ->
+                val pendingSubUri = episodeSubtitleUris[ep.id]
+                val rawEpSub = ep.subtitleUrl.ifBlank { ep.subtitleKey }
+                if (pendingSubUri != null || SubtitleUtils.isLocalSubtitleUri(rawEpSub)) {
+                    try {
+                        val ext = SubtitleUtils.guessExtension(pendingSubUri?.toString() ?: rawEpSub)
+                        val (epSubKey, epSubUrl) = resolveAndUploadSubtitleIfNeeded(
+                            context = context,
+                            rawSubUrlOrKey = rawEpSub,
+                            explicitUri = pendingSubUri,
+                            filenameBase = "${sanitizedTitle}_s${ep.seasonNumber}e${ep.episodeNumber}_en.$ext"
+                        )
+                        ep.copy(
+                            subtitleKey = epSubKey,
+                            subtitleUrl = epSubUrl,
+                            subtitleLanguage = ep.subtitleLanguage.ifBlank { "en" }
+                        )
+                    } catch (e: Exception) {
+                        Log.w("AdminViewModel", "Failed uploading subtitle for S${ep.seasonNumber}E${ep.episodeNumber}: ${e.message}")
+                        ep
+                    }
+                } else {
+                    ep
+                }
+            }
+
+            val movieWithEpisodes = movieWithSubtitle.copy(episodes = finalSubProcessedEpisodes)
             val isLocalVideoUri = streamUrl.startsWith("content://") || streamUrl.startsWith("file://")
 
             if (isLocalVideoUri) {
@@ -373,10 +555,13 @@ class AdminViewModel(
         episodeUris: Map<String, android.net.Uri> = emptyMap(),
         isSwahiliTranslated: Boolean = true,
         country: String = "USA",
-        isTrending: Boolean = false
+        isTrending: Boolean = false,
+        subtitleUrl: String = "",
+        subtitleLanguage: String = "en",
+        episodeSubtitleUris: Map<String, android.net.Uri> = emptyMap()
     ) {
         val movieId = "m_adm_${UUID.randomUUID().toString().take(6)}"
-        val sanitizedTitle = title.lowercase().replace(" ", "_")
+        val sanitizedTitle = title.lowercase().replace(Regex("[^a-z0-9]"), "_").replace(Regex("_+"), "_")
         val rawVideoKey = "videos/${System.currentTimeMillis()}-${sanitizedTitle}.mp4"
         val cleanStream = streamUrl.trim().takeIf {
             !it.contains("bunny/trailer.mp4") && !it.contains("BigBuckBunny.mp4")
@@ -418,6 +603,40 @@ class AdminViewModel(
                 }
             }
 
+            var finalSubKey = if (subtitleUrl.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(subtitleUrl)) {
+                R2UrlUtils.extractKeyFromAnyUrl(subtitleUrl)
+            } else ""
+            var finalSubUrl = if (finalSubKey.isNotBlank()) R2UrlUtils.buildUrl(finalSubKey) else subtitleUrl.trim()
+            if (subtitleUrl.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(subtitleUrl) && context != null) {
+                try {
+                    val ext = SubtitleUtils.guessExtension(subtitleUrl)
+                    val (k, u) = resolveAndUploadSubtitleIfNeeded(context, subtitleUrl, filenameBase = "${sanitizedTitle}_en.$ext")
+                    finalSubKey = k
+                    finalSubUrl = u
+                } catch (e: Exception) {
+                    Log.w("AdminViewModel", "Direct subtitle upload warning: ${e.message}")
+                }
+            }
+
+            val processedDirectEpisodes = if (context != null) {
+                mappedEpisodes.map { ep ->
+                    val pendingSubUri = episodeSubtitleUris[ep.id]
+                    val rawEpSub = ep.subtitleUrl.ifBlank { ep.subtitleKey }
+                    if (pendingSubUri != null || SubtitleUtils.isLocalSubtitleUri(rawEpSub)) {
+                        try {
+                            val ext = SubtitleUtils.guessExtension(pendingSubUri?.toString() ?: rawEpSub)
+                            val (k, u) = resolveAndUploadSubtitleIfNeeded(
+                                context = context,
+                                rawSubUrlOrKey = rawEpSub,
+                                explicitUri = pendingSubUri,
+                                filenameBase = "${sanitizedTitle}_s${ep.seasonNumber}e${ep.episodeNumber}_en.$ext"
+                            )
+                            ep.copy(subtitleKey = k, subtitleUrl = u, subtitleLanguage = ep.subtitleLanguage.ifBlank { "en" })
+                        } catch (_: Exception) { ep }
+                    } else ep
+                }
+            } else mappedEpisodes
+
             val newMovie = Movie(
                 id = movieId,
                 title = title,
@@ -434,11 +653,14 @@ class AdminViewModel(
                 cast = listOf("Movie Cast"),
                 isFeatured = isFeatured,
                 uploadStatus = "completed",
-                episodes = mappedEpisodes,
+                episodes = processedDirectEpisodes,
                 isSwahiliTranslated = isSwahiliTranslated,
                 phoneNumber = repository.userSession.value.phoneNumber,
                 country = country.ifBlank { "USA" },
-                isTrending = isTrending
+                isTrending = isTrending,
+                subtitleKey = finalSubKey,
+                subtitleUrl = finalSubUrl,
+                subtitleLanguage = subtitleLanguage.ifBlank { "en" }
             )
 
             try {
@@ -524,14 +746,16 @@ class AdminViewModel(
     fun updateMovie(
         movie: Movie,
         context: android.content.Context? = null,
-        episodeUris: Map<String, android.net.Uri> = emptyMap()
+        episodeUris: Map<String, android.net.Uri> = emptyMap(),
+        episodeSubtitleUris: Map<String, android.net.Uri> = emptyMap()
     ) {
         val canonicalVideoKey = R2UrlUtils.extractCleanVideoKey(movie.videoKey, movie.videoStreamUrl)
         val effectiveStream = if (canonicalVideoKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalVideoKey) else movie.videoStreamUrl
 
         viewModelScope.launch {
             val latestMovie = repository.getMovieById(movie.id)
-            
+            val sanitizedTitle = movie.title.lowercase().replace(Regex("[^a-z0-9]"), "_").replace(Regex("_+"), "_")
+
             // Safely merge episodes to preserve already uploaded R2 keys while respecting current episode list
             val existingMap = latestMovie?.episodes?.associateBy { "${it.seasonNumber}_${it.episodeNumber}" } ?: emptyMap()
             var effectiveEpisodes = if (movie.episodes.isNotEmpty()) {
@@ -561,7 +785,6 @@ class AdminViewModel(
             }
 
             if (pendingEpisodeUploads.isNotEmpty() && context != null) {
-                val sanitizedTitle = movie.title.lowercase().replace(Regex("[^a-z0-9]"), "_")
                 val mutableEps = effectiveEpisodes.toMutableList()
                 val totalUploads = pendingEpisodeUploads.size
                 pendingEpisodeUploads.forEachIndexed { uploadIdx, (epIdx, ep, uri) ->
@@ -596,6 +819,60 @@ class AdminViewModel(
                 effectiveEpisodes = mutableEps
             }
 
+            // Upload any pending episode subtitles to Cloudflare R2
+            if (context != null) {
+                effectiveEpisodes = effectiveEpisodes.map { ep ->
+                    val pendingSubUri = episodeSubtitleUris[ep.id]
+                    val rawEpSub = ep.subtitleUrl.ifBlank { ep.subtitleKey }
+                    if (pendingSubUri != null || SubtitleUtils.isLocalSubtitleUri(rawEpSub)) {
+                        try {
+                            _uploadState.value = _uploadState.value.copy(
+                                isUploading = true,
+                                statusMessage = "Uploading subtitle for S${ep.seasonNumber}E${ep.episodeNumber} to Cloudflare R2..."
+                            )
+                            val ext = SubtitleUtils.guessExtension(pendingSubUri?.toString() ?: rawEpSub)
+                            val (epSubKey, epSubUrl) = resolveAndUploadSubtitleIfNeeded(
+                                context = context,
+                                rawSubUrlOrKey = rawEpSub,
+                                explicitUri = pendingSubUri,
+                                filenameBase = "${sanitizedTitle}_s${ep.seasonNumber}e${ep.episodeNumber}_en.$ext"
+                            )
+                            ep.copy(
+                                subtitleKey = epSubKey,
+                                subtitleUrl = epSubUrl,
+                                subtitleLanguage = ep.subtitleLanguage.ifBlank { "en" }
+                            )
+                        } catch (e: Exception) {
+                            Log.w("AdminViewModel", "Episode subtitle upload warning: ${e.message}")
+                            ep
+                        }
+                    } else ep
+                }
+            }
+
+            // Upload movie-level subtitle if it is a new local URI
+            var finalSubKey = movie.subtitleKey
+            var finalSubUrl = movie.subtitleUrl
+            val rawMovieSub = movie.subtitleUrl.ifBlank { movie.subtitleKey }
+            if (rawMovieSub.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(rawMovieSub) && context != null) {
+                try {
+                    _uploadState.value = UploadProgressState(
+                        isUploading = true,
+                        statusMessage = "Uploading English subtitle to Cloudflare R2..."
+                    )
+                    val ext = SubtitleUtils.guessExtension(rawMovieSub)
+                    val (subKey, subUrl) = resolveAndUploadSubtitleIfNeeded(
+                        context = context,
+                        rawSubUrlOrKey = rawMovieSub,
+                        filenameBase = "${sanitizedTitle}_en.$ext"
+                    )
+                    finalSubKey = subKey
+                    finalSubUrl = subUrl
+                } catch (e: Exception) {
+                    Log.w("AdminViewModel", "Movie subtitle upload warning during update: ${e.message}")
+                }
+            }
+
             var finalCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.coverKey.isNotBlank()) movie.coverKey else movie.coverUrl)
             var finalCoverUrl = movie.coverUrl
             if (finalCoverUrl.isBlank() && latestMovie?.coverUrl?.isNotBlank() == true) {
@@ -617,7 +894,7 @@ class AdminViewModel(
                     val r2CoverKey = repository.uploadMovieCoverWithRender(
                         context = context,
                         imageUri = coverUri,
-                        customFilename = "${movie.title.lowercase().replace(" ", "_")}_poster.jpg"
+                        customFilename = "${sanitizedTitle}_poster.jpg"
                     )
                     finalCoverKey = r2CoverKey
                     finalCoverUrl = R2UrlUtils.buildUrl(r2CoverKey)
@@ -632,6 +909,9 @@ class AdminViewModel(
                 coverUrl = finalCoverUrl,
                 videoKey = canonicalVideoKey,
                 videoStreamUrl = effectiveStream,
+                subtitleKey = finalSubKey,
+                subtitleUrl = finalSubUrl,
+                subtitleLanguage = movie.subtitleLanguage.ifBlank { "en" },
                 episodes = effectiveEpisodes
             )
             repository.updateMovie(updatedMovie)
@@ -652,6 +932,7 @@ class AdminViewModel(
         movie: Movie,
         episode: Episode,
         videoUri: Uri? = null,
+        subtitleUri: Uri? = null,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
@@ -663,7 +944,7 @@ class AdminViewModel(
 
             var finalVideoKey = episode.videoKey
             var finalStreamUrl = episode.videoStreamUrl
-            var finalFileSizeMb = episode.fileSizeMb
+            val finalFileSizeMb = episode.fileSizeMb
 
             if (videoUri != null) {
                 try {
@@ -709,11 +990,53 @@ class AdminViewModel(
                 }
             }
 
+            var finalSubKey = episode.subtitleKey
+            var finalSubUrl = episode.subtitleUrl
+            val rawEpSub = episode.subtitleUrl.ifBlank { episode.subtitleKey }
+            if (subtitleUri != null || SubtitleUtils.isLocalSubtitleUri(rawEpSub)) {
+                try {
+                    _uploadState.value = _uploadState.value.copy(
+                        isUploading = true,
+                        overallProgress = 0.92f,
+                        statusMessage = "Uploading S${episode.seasonNumber}E${episode.episodeNumber} English subtitle to R2..."
+                    )
+                    val sanitizedTitle = movie.title.lowercase().replace(Regex("[^a-z0-9]"), "_")
+                    val ext = SubtitleUtils.guessExtension(subtitleUri?.toString() ?: rawEpSub)
+                    val (subKey, subUrl) = resolveAndUploadSubtitleIfNeeded(
+                        context = context,
+                        rawSubUrlOrKey = rawEpSub,
+                        explicitUri = subtitleUri,
+                        filenameBase = "${sanitizedTitle}_s${episode.seasonNumber}e${episode.episodeNumber}_en.$ext"
+                    )
+                    finalSubKey = subKey
+                    finalSubUrl = subUrl
+                } catch (e: Exception) {
+                    Log.e("AdminViewModel", "Episode subtitle upload failed: ${e.message}", e)
+                    _uploadState.value = UploadProgressState(
+                        isUploading = false,
+                        isCompleted = false,
+                        error = e.message ?: "Episode subtitle upload failed",
+                        statusMessage = "Subtitle upload failed: ${e.message}"
+                    )
+                    onResult(false, e.message ?: "Episode subtitle upload failed")
+                    return@launch
+                }
+            } else if (finalSubUrl.isNotBlank() || finalSubKey.isNotBlank()) {
+                val cleanSub = R2UrlUtils.extractKeyFromAnyUrl(finalSubKey.ifBlank { finalSubUrl })
+                if (cleanSub.isNotBlank()) {
+                    finalSubKey = cleanSub
+                    finalSubUrl = R2UrlUtils.buildUrl(cleanSub)
+                }
+            }
+
             val updatedEpisode = episode.copy(
                 movieId = movie.id,
                 videoKey = finalVideoKey,
                 videoStreamUrl = finalStreamUrl,
-                fileSizeMb = finalFileSizeMb
+                fileSizeMb = finalFileSizeMb,
+                subtitleKey = finalSubKey,
+                subtitleUrl = finalSubUrl,
+                subtitleLanguage = episode.subtitleLanguage.ifBlank { "en" }
             )
 
             // Get latest movie state from Room database to avoid overwriting existing episodes

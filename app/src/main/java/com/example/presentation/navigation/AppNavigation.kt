@@ -229,11 +229,6 @@ fun AppNavigation(
                                 launchSingleTop = true
                             }
                         },
-                        onContinueWatchingClick = { movie, startPos, episodeId ->
-                            navController.navigate(Screen.VideoPlayer.createRoute(movie.id, startPos, episodeId)) {
-                                launchSingleTop = true
-                            }
-                        },
                         onCategoryClick = { category ->
                             val genreFilter = when (category) {
                                 "Trending" -> null

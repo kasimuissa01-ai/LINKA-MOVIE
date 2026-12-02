@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntity::class,
         UploadStateEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class MovieRoomDatabase : RoomDatabase() {
@@ -78,10 +78,34 @@ abstract class MovieRoomDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val movieColumns = mutableSetOf<String>()
+                db.query("PRAGMA table_info(`movies`)").use { cursor ->
+                    val nameIndex = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        if (nameIndex >= 0) {
+                            movieColumns.add(cursor.getString(nameIndex))
+                        }
+                    }
+                }
+                if (!movieColumns.contains("subtitleKey")) {
+                    db.execSQL("ALTER TABLE `movies` ADD COLUMN `subtitleKey` TEXT NOT NULL DEFAULT ''")
+                }
+                if (!movieColumns.contains("subtitleUrl")) {
+                    db.execSQL("ALTER TABLE `movies` ADD COLUMN `subtitleUrl` TEXT NOT NULL DEFAULT ''")
+                }
+                if (!movieColumns.contains("subtitleLanguage")) {
+                    db.execSQL("ALTER TABLE `movies` ADD COLUMN `subtitleLanguage` TEXT NOT NULL DEFAULT 'en'")
+                }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_3_4,
             MIGRATION_4_5,
-            MIGRATION_5_6
+            MIGRATION_5_6,
+            MIGRATION_6_7
         )
 
         fun getInstance(context: Context): MovieRoomDatabase {

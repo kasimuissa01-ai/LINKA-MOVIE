@@ -11,6 +11,7 @@ import com.example.domain.model.DownloadStatus
 import com.example.domain.model.Episode
 import com.example.domain.model.Movie
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -348,6 +349,7 @@ class OfflineDownloadManager(
                 downloadDao.getDownloadByMovieId(movie.id, effectiveUid)
             }
             if (existing?.status == DownloadStatus.COMPLETED.name) {
+                syncSubtitleSidecar(movie, episode, effectiveUid)
                 Log.d(TAG, "Item '${episode?.title ?: movie.title}' is already fully downloaded for user $effectiveUid.")
                 return@withContext
             }
@@ -385,6 +387,7 @@ class OfflineDownloadManager(
                         lastVerifiedAt = System.currentTimeMillis()
                     )
                     downloadDao.insertOrUpdate(completedEntity)
+                    syncSubtitleSidecar(movie, episode, effectiveUid)
                     OfflineDownloadService.updateProgress(
                         context = context,
                         movieId = movie.id,
@@ -510,6 +513,7 @@ class OfflineDownloadManager(
                 bytes = finalBytes,
                 localPath = finalFile.absolutePath
             )
+            syncSubtitleSidecar(movie, episode, effectiveUid)
             OfflineDownloadService.updateProgress(
                 context = context,
                 movieId = movie.id,
@@ -981,6 +985,70 @@ class OfflineDownloadManager(
         }
 
         return@withContext list.distinct()
+    }
+
+    private suspend fun syncSubtitleSidecar(
+        movie: Movie,
+        episode: Episode?,
+        userId: String
+    ) = withContext(Dispatchers.IO) {
+        try {
+            if (OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, userId, movie.id, episode?.id) != null) {
+                return@withContext
+            }
+
+            val existingAnyAccount = OfflineStoragePaths.findExistingSubtitleAnyAccount(context, movie.id, episode?.id)
+            if (existingAnyAccount != null && existingAnyAccount.exists()) {
+                val ext = if (existingAnyAccount.name.endsWith(".vtt", true)) "vtt" else "srt"
+                val target = OfflineStoragePaths.getPrimarySubtitleTargetFile(context, userId, movie.id, episode?.id, ext)
+                target.parentFile?.mkdirs()
+                existingAnyAccount.copyTo(target, overwrite = true)
+                return@withContext
+            }
+
+            val isS1E1 = episode != null && episode.seasonNumber == 1 && episode.episodeNumber == 1
+            val rawSubKey = when {
+                episode != null && episode.subtitleKey.isNotBlank() -> episode.subtitleKey
+                episode != null && episode.subtitleUrl.isNotBlank() -> ""
+                episode == null || isS1E1 -> movie.subtitleKey
+                else -> ""
+            }
+            val rawSubUrl = when {
+                episode != null && episode.subtitleUrl.isNotBlank() -> episode.subtitleUrl
+                episode != null && episode.subtitleKey.isNotBlank() -> ""
+                episode == null || isS1E1 -> movie.subtitleUrl
+                else -> ""
+            }
+
+            val cleanSubKey = R2UrlUtils.extractKeyFromAnyUrl(rawSubKey.ifBlank { rawSubUrl })
+            val resolvedUrl = when {
+                cleanSubKey.isNotBlank() -> R2UrlUtils.buildUrl(cleanSubKey)
+                rawSubUrl.startsWith("http://") || rawSubUrl.startsWith("https://") -> rawSubUrl
+                else -> ""
+            }
+            if (resolvedUrl.isBlank() || (!resolvedUrl.startsWith("http://") && !resolvedUrl.startsWith("https://"))) {
+                return@withContext
+            }
+
+            val req = Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", "MovieRoom-SubtitleSync/1.0")
+                .build()
+            downloadHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val text = resp.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
+                if (text.isBlank()) return@use
+                val ext = SubtitleUtils.guessExtension(resolvedUrl, text)
+                val target = OfflineStoragePaths.getPrimarySubtitleTargetFile(context, userId, movie.id, episode?.id, ext)
+                target.parentFile?.mkdirs()
+                val validation = SubtitleUtils.validateAndInspect(text, resolvedUrl)
+                val finalContent = if (validation.isValid) validation.normalizedContent else SubtitleUtils.stripBomAndNormalizeLineEndings(text)
+                target.writeText(finalContent, Charsets.UTF_8)
+                Log.d(TAG, "Cached offline subtitle sidecar: ${target.absolutePath}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Subtitle sidecar sync skipped: ${e.message}")
+        }
     }
 
     private fun checkAndStopForegroundService() {

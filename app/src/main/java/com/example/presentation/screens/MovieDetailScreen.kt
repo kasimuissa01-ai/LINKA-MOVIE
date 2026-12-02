@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -110,6 +111,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -130,6 +132,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -139,6 +142,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.data.local.SubtitleStyleStore
 import com.example.data.local.WatchHistoryManager
 import com.example.data.repository.MovieRepository
 import com.example.domain.model.DownloadItem
@@ -149,8 +153,10 @@ import com.example.domain.model.Movie
 import com.example.presentation.components.MoviePosterCard
 import com.example.presentation.viewmodel.DownloadViewModel
 import com.example.presentation.viewmodel.PlayerViewModel
+import com.example.util.EpisodePlaybackUtils
 import com.example.util.MovieCoverUtils
 import com.example.util.R2UrlUtils
+import com.example.util.SubtitleUtils
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CinematicRed
 import com.example.ui.theme.ElectricBlue
@@ -160,7 +166,10 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.VideoCacheManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -183,9 +192,12 @@ fun MovieDetailScreen(
     val activity = context as? Activity
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
 
     val watchHistoryManager = remember { WatchHistoryManager.getInstance(context) }
     val watchHistory by watchHistoryManager.historyFlow.collectAsState()
+    val subtitleStyleStore = remember(context) { SubtitleStyleStore.getInstance(context) }
+    val subtitleStyle by subtitleStyleStore.styleFlow.collectAsState()
     LaunchedEffect(userSession.uid) {
         watchHistoryManager.setUser(userSession.uid)
     }
@@ -279,22 +291,7 @@ fun MovieDetailScreen(
 
     // Sort all episodes deterministically by Season, then Episode number
     val sortedEpisodes = remember(movie.episodes, movie.videoStreamUrl) {
-        val list = movie.episodes.toMutableList()
-        if (list.isNotEmpty() && list.none { it.seasonNumber == 1 && it.episodeNumber == 1 } && movie.videoStreamUrl.isNotBlank()) {
-            list.add(
-                Episode(
-                    id = "synth_s1_e1_${movie.id}",
-                    movieId = movie.id,
-                    episodeNumber = 1,
-                    seasonNumber = 1,
-                    title = "Episode 1",
-                    description = "Season 1, Episode 1",
-                    videoStreamUrl = movie.videoStreamUrl,
-                    videoKey = movie.videoKey
-                )
-            )
-        }
-        list.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        EpisodePlaybackUtils.buildSortedEpisodes(movie)
     }
 
     // Selected Episode state for series - always defaults to the first chronological episode (Season 1 Episode 1)
@@ -319,10 +316,26 @@ fun MovieDetailScreen(
     var pendingInlineResumeMs by remember(movie.id, selectedEpisodeId) { mutableLongStateOf(0L) }
     var showInlineResumePrompt by remember(movie.id, selectedEpisodeId) { mutableStateOf(false) }
     var resumeChoiceResolved by remember(movie.id, selectedEpisodeId) { mutableStateOf(false) }
+    var resolvedInlineSubtitleUri by remember(movie.id, selectedEpisodeId) { mutableStateOf("") }
+    var resolvedInlineSubtitleLang by remember(movie.id, selectedEpisodeId) { mutableStateOf("en") }
+
+    var skipResumePromptForEpisodeId by remember(movie.id) { mutableStateOf<String?>(null) }
+    var autoAdvancedBanner by remember(movie.id) { mutableStateOf<String?>(null) }
+    var offlineNextMissingEpisode by remember(movie.id) { mutableStateOf<Episode?>(null) }
+    var lastEndedHandledKey by remember(movie.id) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(autoAdvancedBanner) {
+        if (autoAdvancedBanner != null) {
+            delay(3000)
+            autoAdvancedBanner = null
+        }
+    }
 
     val currentActiveEpisode by rememberUpdatedState(activeEpisode)
     val currentShowInlineResumePrompt by rememberUpdatedState(showInlineResumePrompt)
     val currentUserId by rememberUpdatedState(userSession.uid.ifBlank { "guest" })
+    val currentDownloads by rememberUpdatedState(downloads)
+    val currentMovie by rememberUpdatedState(movie)
 
     val flushInlineProgress: (Boolean) -> Unit = { commitNow ->
         val pos = try {
@@ -449,8 +462,38 @@ fun MovieDetailScreen(
             }
         }
 
+        val allowWholeMovieSubFallback = targetEpisode == null ||
+            targetEpisode.id.startsWith("synth_s1_e1_") ||
+            (targetEpisode.seasonNumber == 1 && targetEpisode.episodeNumber == 1)
+
+        val verifiedEpSubFile = if (targetEpisode != null) {
+            com.example.data.download.OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, uid, movie.id, targetEpisode.id)
+        } else null
+        val verifiedWholeSubFile = if (allowWholeMovieSubFallback) {
+            com.example.data.download.OfflineStoragePaths.findVerifiedSubtitleFileForUser(context, uid, movie.id, null)
+        } else null
+
+        val subtitleUri = when {
+            verifiedEpSubFile != null -> android.net.Uri.fromFile(verifiedEpSubFile).toString()
+            verifiedWholeSubFile != null -> android.net.Uri.fromFile(verifiedWholeSubFile).toString()
+            targetEpisode != null && (targetEpisode.subtitleKey.isNotBlank() || targetEpisode.subtitleUrl.isNotBlank()) -> {
+                val raw = targetEpisode.subtitleUrl.ifBlank { targetEpisode.subtitleKey }
+                if (SubtitleUtils.isLocalSubtitleUri(raw)) raw else R2UrlUtils.canonicalizeStreamUrl(targetEpisode.subtitleUrl, targetEpisode.subtitleKey)
+            }
+            allowWholeMovieSubFallback && (movie.subtitleKey.isNotBlank() || movie.subtitleUrl.isNotBlank()) -> {
+                val raw = movie.subtitleUrl.ifBlank { movie.subtitleKey }
+                if (SubtitleUtils.isLocalSubtitleUri(raw)) raw else R2UrlUtils.canonicalizeStreamUrl(movie.subtitleUrl, movie.subtitleKey)
+            }
+            else -> ""
+        }
+        val subtitleLang = (targetEpisode?.subtitleLanguage?.ifBlank { null } ?: movie.subtitleLanguage).ifBlank { "en" }
+        resolvedInlineSubtitleUri = subtitleUri
+        resolvedInlineSubtitleLang = subtitleLang
+
         val currentUri = inlinePlayer.currentMediaItem?.localConfiguration?.uri?.toString()
-        if (mediaUri.isNotBlank() && mediaUri != currentUri) {
+        val currentSubUri = inlinePlayer.currentMediaItem?.localConfiguration?.subtitleConfigurations?.firstOrNull()?.uri?.toString().orEmpty()
+        val normalizedNewSubUri = if (subtitleUri.isNotBlank()) SubtitleUtils.normalizeUri(subtitleUri).toString() else ""
+        if (mediaUri.isNotBlank() && (mediaUri != currentUri || normalizedNewSubUri != currentSubUri)) {
             try {
                 val parsedUri = if (mediaUri.startsWith("/")) {
                     android.net.Uri.fromFile(java.io.File(mediaUri))
@@ -466,16 +509,39 @@ fun MovieDetailScreen(
                     try { inlinePlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { 0L }
                 } else 0L
 
+                val shouldSkipPrompt = skipResumePromptForEpisodeId != null &&
+                    skipResumePromptForEpisodeId == targetEpisode?.id
+
                 val initialSeekPos = when {
+                    shouldSkipPrompt -> 0L
                     inProgressPos >= WatchHistoryManager.MIN_RESUME_POSITION_MS -> inProgressPos
                     savedResumePos >= WatchHistoryManager.MIN_RESUME_POSITION_MS && !resumeChoiceResolved -> savedResumePos
                     else -> 0L
                 }
 
-                inlinePlayer.setMediaItem(MediaItem.fromUri(parsedUri), initialSeekPos)
+                offlineNextMissingEpisode = null
+                lastEndedHandledKey = null
+
+                val mediaItem = SubtitleUtils.buildMediaItem(parsedUri, subtitleUri, subtitleLang)
+                inlinePlayer.setMediaItem(mediaItem, initialSeekPos)
+                SubtitleUtils.applyUploadedSubtitleSelection(
+                    player = inlinePlayer,
+                    enabled = subtitleUri.isNotBlank(),
+                    hasUploadedSubtitle = subtitleUri.isNotBlank(),
+                    preferredLanguage = subtitleLang
+                )
                 inlinePlayer.prepare()
 
                 when {
+                    shouldSkipPrompt -> {
+                        skipResumePromptForEpisodeId = null
+                        resumeChoiceResolved = true
+                        currentPositionMs = 0L
+                        pendingInlineResumeMs = 0L
+                        showInlineResumePrompt = false
+                        inlinePlayer.playWhenReady = true
+                        inlinePlayer.play()
+                    }
                     inProgressPos >= WatchHistoryManager.MIN_RESUME_POSITION_MS -> {
                         currentPositionMs = inProgressPos
                         inlinePlayer.playWhenReady = true
@@ -493,6 +559,7 @@ fun MovieDetailScreen(
                     else -> {
                         pendingInlineResumeMs = 0L
                         showInlineResumePrompt = false
+                        currentPositionMs = 0L
                         inlinePlayer.playWhenReady = true
                         inlinePlayer.play()
                     }
@@ -509,6 +576,16 @@ fun MovieDetailScreen(
     DisposableEffect(movie.id) {
         var playerRetryAttempts = 0
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                val hasSub = resolvedInlineSubtitleUri.isNotBlank()
+                SubtitleUtils.applyUploadedSubtitleSelection(
+                    player = inlinePlayer,
+                    enabled = hasSub,
+                    hasUploadedSubtitle = hasSub,
+                    preferredLanguage = resolvedInlineSubtitleLang
+                )
+            }
+
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = (state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_READY) {
@@ -516,9 +593,42 @@ fun MovieDetailScreen(
                     streamError = null
                 } else if (state == Player.STATE_ENDED && !currentShowInlineResumePrompt) {
                     val ep = currentActiveEpisode
-                    val posKey = WatchHistoryManager.buildPositionKey(movie.id, ep?.id)
+                    val m = currentMovie
+                    val uid = currentUserId
+                    val posKey = WatchHistoryManager.buildPositionKey(m.id, ep?.id)
                     playerViewModel?.saveMoviePosition(posKey, 0L)
-                    watchHistoryManager.clearPlaybackPosition(currentUserId, movie.id, ep?.id, commitNow = true)
+                    watchHistoryManager.clearPlaybackPosition(uid, m.id, ep?.id, commitNow = true)
+
+                    val resolvedNextEp = EpisodePlaybackUtils.resolveNextEpisode(m, ep?.id)
+                    if (resolvedNextEp != null && lastEndedHandledKey != posKey) {
+                        lastEndedHandledKey = posKey
+                        val downloadsSnapshot = currentDownloads
+                        coroutineScope.launch {
+                            val verifiedOfflineUri = withContext(Dispatchers.IO) {
+                                movieRepository?.getDownloadManager(context)
+                                    ?.getVerifiedOfflinePlaybackUri(m.id, resolvedNextEp.id, uid)
+                                    ?: EpisodePlaybackUtils.verifyCompletedOfflineEpisodeUri(
+                                        context = context,
+                                        downloads = downloadsSnapshot,
+                                        userId = uid,
+                                        movieId = m.id,
+                                        episodeId = resolvedNextEp.id
+                                    )
+                            }
+                            if (currentMovie.id != m.id) return@launch
+                            if (!verifiedOfflineUri.isNullOrBlank()) {
+                                lastEndedHandledKey = null
+                                offlineNextMissingEpisode = null
+                                skipResumePromptForEpisodeId = resolvedNextEp.id
+                                autoAdvancedBanner = EpisodePlaybackUtils.formatAutoAdvanceBanner(resolvedNextEp)
+                                selectedEpisodeId = resolvedNextEp.id
+                            } else {
+                                isPlaying = false
+                                isBuffering = false
+                                offlineNextMissingEpisode = resolvedNextEp
+                            }
+                        }
+                    }
                 }
             }
 
@@ -566,7 +676,12 @@ fun MovieDetailScreen(
 
                 if (!workingStream.isNullOrBlank()) {
                     try {
-                        inlinePlayer.setMediaItem(MediaItem.fromUri(workingStream))
+                        val fallbackItem = SubtitleUtils.buildMediaItem(
+                            android.net.Uri.parse(workingStream),
+                            resolvedInlineSubtitleUri,
+                            resolvedInlineSubtitleLang
+                        )
+                        inlinePlayer.setMediaItem(fallbackItem)
                         inlinePlayer.prepare()
                         if (!currentShowInlineResumePrompt) {
                             inlinePlayer.play()
@@ -1000,12 +1115,16 @@ fun MovieDetailScreen(
                             episodeProgressMap = episodeProgressMap,
                             selectedEpisodeId = selectedEpisodeId,
                             onSelectEpisode = { ep ->
+                                offlineNextMissingEpisode = null
+                                lastEndedHandledKey = null
                                 if (ep.id != selectedEpisodeId) {
                                     flushInlineProgress(true)
                                     selectedEpisodeId = ep.id
                                 }
                             },
                             onPlayEpisode = { ep ->
+                                offlineNextMissingEpisode = null
+                                lastEndedHandledKey = null
                                 if (ep.id != selectedEpisodeId) {
                                     flushInlineProgress(true)
                                     selectedEpisodeId = ep.id
@@ -1148,6 +1267,8 @@ fun MovieDetailScreen(
                     }
                 },
                 onSeekRelative = { seconds, isForward ->
+                    offlineNextMissingEpisode = null
+                    lastEndedHandledKey = null
                     val step = if (isForward) 10 else -10
                     val maxDur = inlinePlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
                     val target = (inlinePlayer.currentPosition + (step * 1000L)).coerceIn(0L, maxDur)
@@ -1158,7 +1279,7 @@ fun MovieDetailScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 // Shimmer skeleton when content is fetching / buffering
-            val isShowingLoadingLayer = (!isPlaying && !showInlineResumePrompt) || isBuffering || streamError != null
+            val isShowingLoadingLayer = (!isPlaying && !showInlineResumePrompt && offlineNextMissingEpisode == null) || isBuffering || streamError != null
             if (isShowingLoadingLayer && streamError == null) {
                 val shimmerTransition = rememberInfiniteTransition(label = "player_shimmer")
                 val shimmerTranslate by shimmerTransition.animateFloat(
@@ -1239,12 +1360,14 @@ fun MovieDetailScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        SubtitleUtils.stylePlayerSubtitleView(this, subtitleStyle)
                     }
                 },
                 update = { playerView ->
                     playerView.player = inlinePlayer
                     playerView.resizeMode = currentResizeMode
                     playerView.keepScreenOn = isPlaying
+                    SubtitleUtils.stylePlayerSubtitleView(playerView, subtitleStyle)
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -1408,9 +1531,233 @@ fun MovieDetailScreen(
                 }
             }
 
+            // Auto-advance offline episode confirmation pill
+            AnimatedVisibility(
+                visible = autoAdvancedBanner != null && !showInlineResumePrompt && offlineNextMissingEpisode == null && streamError == null,
+                enter = fadeIn(tween(200)),
+                exit = fadeOut(tween(300)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 10.dp)
+            ) {
+                Surface(
+                    color = Color(0xE6141820),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f)),
+                    modifier = Modifier.testTag("detail_auto_advance_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color(0xFF4CAF50),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = autoAdvancedBanner.orEmpty(),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // End-of-episode notice card when next episode is NOT downloaded offline
+            val missingOfflineEp = offlineNextMissingEpisode
+            if (missingOfflineEp != null && !showInlineResumePrompt && streamError == null) {
+                val hasInternet = remember(missingOfflineEp.id) {
+                    try {
+                        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                        val net = cm?.activeNetwork
+                        val caps = cm?.getNetworkCapabilities(net)
+                        caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.72f))
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (isFullscreen) {
+                                exitFullscreen()
+                            } else {
+                                onBackClick()
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(10.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x88000000))
+                            .testTag("detail_offline_next_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (isFullscreen) "Exit Fullscreen" else "Back",
+                            tint = Color.White
+                        )
+                    }
+
+                    Surface(
+                        color = SurfaceDark,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .widthIn(max = 380.dp)
+                            .padding(horizontal = 16.dp)
+                            .testTag("detail_offline_next_notice_card")
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(
+                                horizontal = 14.dp,
+                                vertical = if (isFullscreen) 16.dp else 10.dp
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VideoLibrary,
+                                        contentDescription = null,
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Next Episode Offline Only",
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { offlineNextMissingEpisode = null },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("detail_offline_next_dismiss")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = EpisodePlaybackUtils.formatOfflineMissingMessage(missingOfflineEp),
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (isFullscreen) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Auto-play continues automatically only for episodes saved offline.",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        offlineNextMissingEpisode = null
+                                        lastEndedHandledKey = null
+                                        currentPositionMs = 0L
+                                        inlinePlayer.seekTo(0L)
+                                        inlinePlayer.playWhenReady = true
+                                        inlinePlayer.play()
+                                        isPlaying = true
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("detail_offline_next_replay")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = TextPrimary)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Replay", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                }
+                                if (isFullscreen) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            offlineNextMissingEpisode = null
+                                            exitFullscreen()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("detail_offline_next_episodes")
+                                    ) {
+                                        Text("Episodes", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                }
+                                if (hasInternet) {
+                                    Button(
+                                        onClick = {
+                                            offlineNextMissingEpisode = null
+                                            lastEndedHandledKey = null
+                                            skipResumePromptForEpisodeId = missingOfflineEp.id
+                                            selectedEpisodeId = missingOfflineEp.id
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                        contentPadding = PaddingValues(horizontal = 8.dp),
+                                        modifier = Modifier
+                                            .weight(1.1f)
+                                            .height(48.dp)
+                                            .testTag("detail_offline_next_play_online")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Play Online", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Video Controls Scrim Overlay
             AnimatedVisibility(
-                visible = showPlayerControls && !showInlineResumePrompt,
+                visible = showPlayerControls && !showInlineResumePrompt && offlineNextMissingEpisode == null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -1453,8 +1800,11 @@ fun MovieDetailScreen(
                                 Spacer(modifier = Modifier.width(12.dp))
 
                                 Column {
+                                    val fsTitle = activeEpisode?.let {
+                                        "${movie.title}: ${EpisodePlaybackUtils.formatEpisodeCode(it)} ${it.title}"
+                                    } ?: movie.title
                                     Text(
-                                        text = movie.title,
+                                        text = fsTitle,
                                         color = Color.White,
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1774,8 +2124,11 @@ fun MovieDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    val inlineTitle = activeEpisode?.let {
+                                        "${movie.title} • ${EpisodePlaybackUtils.formatEpisodeCode(it)}"
+                                    } ?: movie.title
                                     Text(
-                                        text = movie.title,
+                                        text = inlineTitle,
                                         color = Color.White,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
@@ -1849,10 +2202,7 @@ fun MovieDetailScreen(
 }
 
 private fun formatDetailTime(millis: Long): String {
-    val totalSeconds = (millis / 1000).coerceAtLeast(0)
-    val minutes = totalSeconds / 60
-    val remainingSeconds = totalSeconds % 60
-    return String.format("%02d:%02d", minutes, remainingSeconds)
+    return WatchHistoryManager.formatTimestamp(millis)
 }
 
 /**
@@ -2673,22 +3023,7 @@ fun MovieEpisodesSection(
     modifier: Modifier = Modifier
 ) {
     val sortedEpisodes = remember(movie.episodes, movie.videoStreamUrl) {
-        val list = movie.episodes.toMutableList()
-        if (list.isNotEmpty() && list.none { it.seasonNumber == 1 && it.episodeNumber == 1 } && movie.videoStreamUrl.isNotBlank()) {
-            list.add(
-                Episode(
-                    id = "synth_s1_e1_${movie.id}",
-                    movieId = movie.id,
-                    episodeNumber = 1,
-                    seasonNumber = 1,
-                    title = "Episode 1",
-                    description = "Season 1, Episode 1",
-                    videoStreamUrl = movie.videoStreamUrl,
-                    videoKey = movie.videoKey
-                )
-            )
-        }
-        list.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        EpisodePlaybackUtils.buildSortedEpisodes(movie)
     }
     val seasons = remember(sortedEpisodes) {
         val list = sortedEpisodes.map { it.seasonNumber }.distinct().sorted()
@@ -2963,7 +3298,11 @@ fun MovieBoxEpisodeGridCard(
             " EP" + episode.episodeNumber.toString().padStart(2, '0')
 
     val sizeText = if (episode.fileSizeMb > 0) "${episode.fileSizeMb}MB" else "805MB"
-    val durationText = if (episode.durationMinutes > 0) "${episode.durationMinutes}:00" else "44:12"
+    val durationText = if (episode.durationMinutes > 0) {
+        WatchHistoryManager.formatTimestamp(episode.durationMinutes * 60_000L)
+    } else {
+        "44:12"
+    }
     val subtitleText = if (episode.title.isNotBlank() && !episode.title.startsWith("Episode", ignoreCase = true)) {
         episode.title
     } else {

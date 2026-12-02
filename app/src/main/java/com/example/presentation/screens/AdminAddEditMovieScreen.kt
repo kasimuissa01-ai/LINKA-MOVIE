@@ -112,6 +112,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.remote.TmdbMovieResult
 import com.example.domain.model.Movie
+import com.example.presentation.components.AdminSubtitleSection
 import com.example.presentation.viewmodel.AdminViewModel
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CinematicRed
@@ -122,6 +123,7 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.util.SubtitleUtils
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -136,6 +138,7 @@ fun AdminAddEditMovieScreen(
 
     // TMDB Search State
     var tmdbQuery by remember { mutableStateOf("") }
+    var selectedTmdbId by remember { mutableStateOf<Int?>(null) }
     val tmdbResults by adminViewModel.tmdbSearchResults.collectAsState()
     val isSearchingTmdb by adminViewModel.isSearchingTmdb.collectAsState()
     var autoFillNotification by remember { mutableStateOf<String?>(null) }
@@ -187,6 +190,13 @@ fun AdminAddEditMovieScreen(
     var isSwahiliTranslated by remember(existingMovie?.id) {
         mutableStateOf(existingMovie?.isSwahiliTranslated ?: true)
     }
+    var subtitleUrl by remember(existingMovie?.id) {
+        mutableStateOf(
+            existingMovie?.subtitleUrl?.ifBlank { existingMovie.subtitleKey }
+                ?: existingMovie?.subtitleKey
+                ?: ""
+        )
+    }
     var fileSizeMb by remember { mutableStateOf(existingMovie?.fileSizeMb?.toString() ?: "480") }
     var releaseYear by remember { mutableStateOf(existingMovie?.releaseYear?.toString() ?: "2024") }
     var rating by remember { mutableStateOf(existingMovie?.rating?.toString() ?: "8.2") }
@@ -202,6 +212,7 @@ fun AdminAddEditMovieScreen(
     var episodeBeingEdited by remember { mutableStateOf<Episode?>(null) }
     var activeSeasonTab by remember { mutableStateOf(1) }
     var pendingEpisodeUris by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
+    var pendingEpisodeSubtitleUris by remember { mutableStateOf<Map<String, Uri>>(emptyMap()) }
 
     // Video Gallery Picker State
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
@@ -248,6 +259,10 @@ fun AdminAddEditMovieScreen(
         val hasS1E1 = episodesList.any { it.seasonNumber == 1 && it.episodeNumber == 1 }
         return if (!hasS1E1 && hasMainVideo) {
             val s1e1Id = "ep_s1_e1_${java.util.UUID.randomUUID().toString().take(8)}"
+            val cleanSub = subtitleUrl.trim()
+            val subKey = if (cleanSub.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(cleanSub)) {
+                R2UrlUtils.extractKeyFromAnyUrl(cleanSub)
+            } else ""
             val synth = Episode(
                 id = s1e1Id,
                 movieId = existingMovie?.id ?: "m_series",
@@ -257,10 +272,18 @@ fun AdminAddEditMovieScreen(
                 description = "Season 1, Episode 1",
                 videoStreamUrl = effectiveStream,
                 durationMinutes = 45,
-                fileSizeMb = size
+                fileSizeMb = size,
+                subtitleKey = subKey,
+                subtitleUrl = if (subKey.isNotBlank()) R2UrlUtils.buildUrl(subKey) else cleanSub,
+                subtitleLanguage = "en"
             )
             if (selectedVideoUri != null) {
                 pendingEpisodeUris = pendingEpisodeUris + (s1e1Id to selectedVideoUri!!)
+            }
+            if (cleanSub.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(cleanSub)) {
+                runCatching { SubtitleUtils.normalizeUri(cleanSub) }.getOrNull()?.let { subUri ->
+                    pendingEpisodeSubtitleUris = pendingEpisodeSubtitleUris + (s1e1Id to subUri)
+                }
             }
             (listOf(synth) + episodesList).sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
         } else {
@@ -383,6 +406,7 @@ fun AdminAddEditMovieScreen(
 
     fun applyTmdbMovie(tmdb: TmdbMovieResult) {
         focusManager.clearFocus()
+        selectedTmdbId = tmdb.id
         title = tmdb.title
         description = tmdb.overview
         coverUrl = tmdb.posterUrl
@@ -1628,6 +1652,41 @@ fun AdminAddEditMovieScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // English Subtitle Manager (.SRT/.VTT from Device or Pull Online via SubDL/OpenSubtitles)
+        AdminSubtitleSection(
+            subtitleUrl = subtitleUrl,
+            defaultSearchTitle = title,
+            tmdbId = selectedTmdbId,
+            seasonNumber = if (isSeries) 1 else null,
+            episodeNumber = if (isSeries) 1 else null,
+            isOriginalLanguageHint = !isSwahiliTranslated,
+            adminViewModel = adminViewModel,
+            onSubtitleChanged = { newUrlOrUri, preparedUri ->
+                subtitleUrl = newUrlOrUri
+                if (isSeries) {
+                    val s1e1 = episodesList.firstOrNull { it.seasonNumber == 1 && it.episodeNumber == 1 }
+                    if (s1e1 != null && ((s1e1.subtitleUrl.isBlank() && s1e1.subtitleKey.isBlank()) || preparedUri != null)) {
+                        val cleanSubKey = if (newUrlOrUri.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(newUrlOrUri)) {
+                            R2UrlUtils.extractKeyFromAnyUrl(newUrlOrUri)
+                        } else ""
+                        val updatedS1E1 = s1e1.copy(
+                            subtitleKey = cleanSubKey,
+                            subtitleUrl = if (cleanSubKey.isNotBlank()) R2UrlUtils.buildUrl(cleanSubKey) else newUrlOrUri,
+                            subtitleLanguage = "en"
+                        )
+                        episodesList = episodesList.map { if (it.id == s1e1.id) updatedS1E1 else it }
+                        pendingEpisodeSubtitleUris = if (preparedUri != null) {
+                            pendingEpisodeSubtitleUris + (s1e1.id to preparedUri)
+                        } else {
+                            pendingEpisodeSubtitleUris - s1e1.id
+                        }
+                    }
+                }
+            }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
         // Feature on Trending Shelf Switch
         Card(
             shape = RoundedCornerShape(12.dp),
@@ -1987,14 +2046,37 @@ fun AdminAddEditMovieScreen(
                                     Spacer(modifier = Modifier.width(10.dp))
 
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ep.title,
-                                            color = TextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = ep.title,
+                                                color = TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            val hasEpSub = ep.subtitleKey.isNotBlank() ||
+                                                ep.subtitleUrl.isNotBlank() ||
+                                                pendingEpisodeSubtitleUris.containsKey(ep.id)
+                                            if (hasEpSub) {
+                                                Surface(
+                                                    color = Color(0xFF1B3D2B),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "EN SUB",
+                                                        color = Color(0xFF69F0AE),
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Text(
                                             text = "${ep.durationMinutes} min • ${ep.fileSizeMb} MB" +
                                                     if (ep.videoStreamUrl.isNotBlank() || ep.videoKey.isNotBlank()) " • Video Ready" else " • No Video File",
@@ -2222,7 +2304,10 @@ fun AdminAddEditMovieScreen(
                                     episodeUris = pendingEpisodeUris,
                                     isSwahiliTranslated = isSwahiliTranslated,
                                     country = country.ifBlank { "USA" },
-                                    isTrending = isTrending
+                                    isTrending = isTrending,
+                                    subtitleUrl = subtitleUrl,
+                                    subtitleLanguage = "en",
+                                    episodeSubtitleUris = pendingEpisodeSubtitleUris
                                 )
                             },
                             modifier = Modifier.weight(1f),
@@ -2253,7 +2338,10 @@ fun AdminAddEditMovieScreen(
                                     episodeUris = pendingEpisodeUris,
                                     isSwahiliTranslated = isSwahiliTranslated,
                                     country = country.ifBlank { "USA" },
-                                    isTrending = isTrending
+                                    isTrending = isTrending,
+                                    subtitleUrl = subtitleUrl,
+                                    subtitleLanguage = "en",
+                                    episodeSubtitleUris = pendingEpisodeSubtitleUris
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = CinematicRed),
@@ -2302,7 +2390,10 @@ fun AdminAddEditMovieScreen(
                             episodeUris = pendingEpisodeUris,
                             isSwahiliTranslated = isSwahiliTranslated,
                             country = country.ifBlank { "USA" },
-                            isTrending = isTrending
+                            isTrending = isTrending,
+                            subtitleUrl = subtitleUrl,
+                            subtitleLanguage = "en",
+                            episodeSubtitleUris = pendingEpisodeSubtitleUris
                         )
                     } else {
                         // Updating metadata or direct stream URL
@@ -2323,6 +2414,15 @@ fun AdminAddEditMovieScreen(
                             }
                             else -> Pair(streamUrl, "")
                         }
+                        val cleanSubTrimmed = subtitleUrl.trim()
+                        val resolvedSubKey = if (cleanSubTrimmed.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(cleanSubTrimmed)) {
+                            R2UrlUtils.extractKeyFromAnyUrl(cleanSubTrimmed)
+                        } else ""
+                        val resolvedSubUrl = when {
+                            cleanSubTrimmed.isBlank() -> ""
+                            resolvedSubKey.isNotBlank() -> R2UrlUtils.buildUrl(resolvedSubKey)
+                            else -> cleanSubTrimmed
+                        }
                         val updated = existingMovie.copy(
                             title = title,
                             description = description,
@@ -2338,9 +2438,17 @@ fun AdminAddEditMovieScreen(
                             episodes = finalEpisodesList,
                             isSwahiliTranslated = isSwahiliTranslated,
                             country = country.ifBlank { "USA" },
-                            isTrending = isTrending
+                            isTrending = isTrending,
+                            subtitleKey = resolvedSubKey,
+                            subtitleUrl = resolvedSubUrl,
+                            subtitleLanguage = "en"
                         )
-                        adminViewModel.updateMovie(updated, context = context, episodeUris = pendingEpisodeUris)
+                        adminViewModel.updateMovie(
+                            movie = updated,
+                            context = context,
+                            episodeUris = pendingEpisodeUris,
+                            episodeSubtitleUris = pendingEpisodeSubtitleUris
+                        )
                     }
                 } else {
                     adminViewModel.addMovieWithMultipartUpload(
@@ -2358,7 +2466,10 @@ fun AdminAddEditMovieScreen(
                         episodeUris = pendingEpisodeUris,
                         isSwahiliTranslated = isSwahiliTranslated,
                         country = country.ifBlank { "USA" },
-                        isTrending = isTrending
+                        isTrending = isTrending,
+                        subtitleUrl = subtitleUrl,
+                        subtitleLanguage = "en",
+                        episodeSubtitleUris = pendingEpisodeSubtitleUris
                     )
                 }
             },
@@ -2414,7 +2525,10 @@ fun AdminAddEditMovieScreen(
                         episodeUris = pendingEpisodeUris,
                         isSwahiliTranslated = isSwahiliTranslated,
                         country = country.ifBlank { "USA" },
-                        isTrending = isTrending
+                        isTrending = isTrending,
+                        subtitleUrl = subtitleUrl,
+                        subtitleLanguage = "en",
+                        episodeSubtitleUris = pendingEpisodeSubtitleUris
                     )
                 },
                 shape = RoundedCornerShape(12.dp),
@@ -2443,13 +2557,16 @@ fun AdminAddEditMovieScreen(
         AdminEpisodeEditDialog(
             initialEpisode = editingEp,
             movieId = existingMovie?.id ?: "m_draft",
+            seriesTitle = title,
+            tmdbId = selectedTmdbId,
+            adminViewModel = adminViewModel,
             nextDefaultSeason = activeSeasonTab,
             nextDefaultEpisodeNumber = nextEpNum,
             onDismiss = {
                 showEpisodeDialog = false
                 episodeBeingEdited = null
             },
-            onSave = { ep, videoUri ->
+            onSave = { ep, videoUri, subUri ->
                 showEpisodeDialog = false
                 episodeBeingEdited = null
 
@@ -2470,6 +2587,12 @@ fun AdminAddEditMovieScreen(
 
                 if (effectiveUri != null) {
                     pendingEpisodeUris = pendingEpisodeUris + (ep.id to effectiveUri)
+                }
+
+                pendingEpisodeSubtitleUris = if (subUri != null) {
+                    pendingEpisodeSubtitleUris + (ep.id to subUri)
+                } else {
+                    pendingEpisodeSubtitleUris - ep.id
                 }
             }
         )

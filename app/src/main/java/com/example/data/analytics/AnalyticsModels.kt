@@ -42,11 +42,7 @@ data class MovieAnalyticsItem(
         }
 
     val avgWatchMinutesFormatted: String
-        get() {
-            val minutes = avgWatchSeconds / 60
-            val seconds = avgWatchSeconds % 60
-            return "${minutes}m ${seconds}s"
-        }
+        get() = com.example.data.local.WatchHistoryManager.formatTimestamp(avgWatchSeconds * 1000L)
 }
 
 data class RecentActivityItem(
@@ -78,11 +74,7 @@ data class AdminAnalyticsSummary(
     val serverTimestamp: String = ""
 ) {
     val avgWatchTimeFormatted: String
-        get() {
-            val minutes = avgWatchSecondsPerPlay / 60
-            val seconds = avgWatchSecondsPerPlay % 60
-            return "${minutes}m ${seconds}s"
-        }
+        get() = com.example.data.local.WatchHistoryManager.formatTimestamp(avgWatchSecondsPerPlay * 1000L)
 }
 
 enum class DateFilterRange(val days: Int, val label: String) {

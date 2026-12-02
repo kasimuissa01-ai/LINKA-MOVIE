@@ -69,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.domain.model.Episode
 import com.example.domain.model.Movie
+import com.example.presentation.components.AdminSubtitleSection
 import com.example.presentation.viewmodel.AdminViewModel
 import com.example.ui.theme.CinematicRed
 import com.example.ui.theme.ElectricBlue
@@ -77,16 +78,20 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.util.SubtitleUtils
 import java.util.UUID
 
 @Composable
 fun AdminEpisodeEditDialog(
     initialEpisode: Episode?,
     movieId: String,
+    seriesTitle: String = "",
+    tmdbId: Int? = null,
+    adminViewModel: AdminViewModel? = null,
     nextDefaultSeason: Int = 1,
     nextDefaultEpisodeNumber: Int = 1,
     onDismiss: () -> Unit,
-    onSave: (Episode, Uri?) -> Unit
+    onSave: (Episode, Uri?, Uri?) -> Unit
 ) {
     val context = LocalContext.current
     var seasonNumber by remember(initialEpisode, nextDefaultSeason) {
@@ -113,6 +118,14 @@ fun AdminEpisodeEditDialog(
 
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var selectedVideoFileName by remember { mutableStateOf<String?>(null) }
+    var subtitleUrl by remember(initialEpisode) {
+        mutableStateOf(
+            initialEpisode?.subtitleUrl?.ifBlank { initialEpisode.subtitleKey }
+                ?: initialEpisode?.subtitleKey
+                ?: ""
+        )
+    }
+    var selectedSubtitleUri by remember(initialEpisode) { mutableStateOf<Uri?>(null) }
 
     fun handleEpisodeVideoSelected(uri: Uri?) {
         if (uri != null) {
@@ -411,6 +424,22 @@ fun AdminEpisodeEditDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                Spacer(modifier = Modifier.height(14.dp))
+
+                AdminSubtitleSection(
+                    subtitleUrl = subtitleUrl,
+                    defaultSearchTitle = seriesTitle.ifBlank { title },
+                    tmdbId = tmdbId,
+                    seasonNumber = seasonNumber.toIntOrNull(),
+                    episodeNumber = episodeNumber.toIntOrNull(),
+                    isOriginalLanguageHint = true,
+                    adminViewModel = adminViewModel,
+                    onSubtitleChanged = { newUrlOrUri, preparedUri ->
+                        subtitleUrl = newUrlOrUri
+                        selectedSubtitleUri = preparedUri
+                    }
+                )
+
                 Spacer(modifier = Modifier.height(20.dp))
 
                 // Buttons
@@ -446,6 +475,20 @@ fun AdminEpisodeEditDialog(
                                 else -> initialEpisode?.videoStreamUrl ?: ""
                             }
 
+                            val cleanSubInput = subtitleUrl.trim()
+                            val resolvedSubKey = when {
+                                selectedSubtitleUri != null -> ""
+                                cleanSubInput.isBlank() -> ""
+                                !SubtitleUtils.isLocalSubtitleUri(cleanSubInput) -> R2UrlUtils.extractKeyFromAnyUrl(cleanSubInput)
+                                else -> ""
+                            }
+                            val resolvedSubUrl = when {
+                                selectedSubtitleUri != null -> selectedSubtitleUri.toString()
+                                cleanSubInput.isBlank() -> ""
+                                resolvedSubKey.isNotBlank() -> R2UrlUtils.buildUrl(resolvedSubKey)
+                                else -> cleanSubInput
+                            }
+
                             val createdEpisode = Episode(
                                 id = epId,
                                 movieId = movieId,
@@ -456,9 +499,12 @@ fun AdminEpisodeEditDialog(
                                 videoKey = resolvedKey,
                                 videoStreamUrl = resolvedStreamUrl,
                                 durationMinutes = dur,
-                                fileSizeMb = size
+                                fileSizeMb = size,
+                                subtitleKey = resolvedSubKey,
+                                subtitleUrl = resolvedSubUrl,
+                                subtitleLanguage = initialEpisode?.subtitleLanguage?.ifBlank { "en" } ?: "en"
                             )
-                            onSave(createdEpisode, selectedVideoUri)
+                            onSave(createdEpisode, selectedVideoUri, selectedSubtitleUri)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CinematicRed),
                         shape = RoundedCornerShape(10.dp),
@@ -701,14 +747,34 @@ fun AdminManageEpisodesModal(
                                     Spacer(modifier = Modifier.width(10.dp))
 
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = ep.title,
-                                            color = TextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = ep.title,
+                                                color = TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (ep.subtitleKey.isNotBlank() || ep.subtitleUrl.isNotBlank()) {
+                                                Surface(
+                                                    color = Color(0xFF1B3D2B),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "EN SUB",
+                                                        color = Color(0xFF69F0AE),
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
                                             text = "${ep.durationMinutes} min • ${ep.fileSizeMb} MB" +
@@ -766,12 +832,14 @@ fun AdminManageEpisodesModal(
         AdminEpisodeEditDialog(
             initialEpisode = null,
             movieId = liveMovie.id,
+            seriesTitle = liveMovie.title,
+            adminViewModel = adminViewModel,
             nextDefaultSeason = selectedSeason,
             nextDefaultEpisodeNumber = nextEpNum,
             onDismiss = { showAddDialog = false },
-            onSave = { ep, videoUri ->
+            onSave = { ep, videoUri, subtitleUri ->
                 showAddDialog = false
-                adminViewModel.addOrUpdateEpisode(context, liveMovie, ep, videoUri)
+                adminViewModel.addOrUpdateEpisode(context, liveMovie, ep, videoUri, subtitleUri)
             }
         )
     }
@@ -781,10 +849,12 @@ fun AdminManageEpisodesModal(
         AdminEpisodeEditDialog(
             initialEpisode = ep,
             movieId = liveMovie.id,
+            seriesTitle = liveMovie.title,
+            adminViewModel = adminViewModel,
             onDismiss = { episodeToEdit = null },
-            onSave = { updatedEp, videoUri ->
+            onSave = { updatedEp, videoUri, subtitleUri ->
                 episodeToEdit = null
-                adminViewModel.addOrUpdateEpisode(context, liveMovie, updatedEp, videoUri)
+                adminViewModel.addOrUpdateEpisode(context, liveMovie, updatedEp, videoUri, subtitleUri)
             }
         )
     }

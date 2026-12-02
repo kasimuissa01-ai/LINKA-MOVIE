@@ -807,7 +807,7 @@ private fun RecentActivityRow(event: com.example.data.analytics.RecentActivityIt
 
             event.playbackPositionSeconds?.let { pos ->
                 Text(
-                    text = "${pos / 60}m ${pos % 60}s",
+                    text = com.example.data.local.WatchHistoryManager.formatTimestamp(pos.toLong() * 1000L),
                     color = TextSecondary,
                     fontSize = 11.sp
                 )

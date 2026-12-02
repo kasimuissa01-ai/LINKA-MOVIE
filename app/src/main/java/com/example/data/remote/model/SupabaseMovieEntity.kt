@@ -83,6 +83,15 @@ data class SupabaseMovieEntity(
     @Json(name = "is_trending")
     val isTrending: Boolean = false,
 
+    @Json(name = "subtitle_key")
+    val subtitleKey: String = "",
+
+    @Json(name = "subtitle_url")
+    val subtitleUrl: String = "",
+
+    @Json(name = "subtitle_language")
+    val subtitleLanguage: String = "en",
+
     @Json(name = "created_at")
     val createdAt: String? = null,
 
@@ -102,8 +111,10 @@ data class SupabaseMovieEntity(
     fun toDomain(): Movie {
         val canonicalVideoKey = R2UrlUtils.extractCleanVideoKey(videoKey, videoStreamUrl)
         val canonicalCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (coverKey.isNotBlank()) coverKey else coverUrl)
+        val canonicalSubKey = R2UrlUtils.extractKeyFromAnyUrl(if (subtitleKey.isNotBlank()) subtitleKey else subtitleUrl)
         val resolvedStream = if (canonicalVideoKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalVideoKey) else videoStreamUrl
         val resolvedCover = if (canonicalCoverKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalCoverKey) else coverUrl
+        val resolvedSub = if (canonicalSubKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalSubKey) else subtitleUrl
 
         return Movie(
             id = id,
@@ -121,12 +132,15 @@ data class SupabaseMovieEntity(
             cast = castMembers,
             isFeatured = isFeatured,
             uploadStatus = uploadStatus,
-            uploadDate = System.currentTimeMillis(),
+            uploadDate = parseIsoTimestampMillis(createdAt) ?: parseIsoTimestampMillis(updatedAt) ?: 0L,
             episodes = episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })),
             isSwahiliTranslated = isSwahiliTranslated,
             phoneNumber = phoneNumber,
             country = country.ifBlank { "USA" },
-            isTrending = isTrending
+            isTrending = isTrending,
+            subtitleKey = canonicalSubKey,
+            subtitleUrl = resolvedSub,
+            subtitleLanguage = subtitleLanguage.ifBlank { "en" }
         )
     }
 
@@ -146,7 +160,22 @@ data class SupabaseMovieEntity(
         val finalCoverUrl = if (resolvedCoverUrl.isNotBlank()) resolvedCoverUrl else MovieCoverUtils.resolveCoverUrl(title, "", genres)
         val finalStreamUrl = if (canonicalVideoKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalVideoKey) else videoStreamUrl
 
-        val cleanDescription = description.substringBefore("\n\n<!--EPISODES_METADATA:").substringBefore("<!--EPISODES_METADATA:").trimEnd()
+        val rawSubCandidate = if (subtitleKey.isNotBlank()) subtitleKey else subtitleUrl
+        val isLocalSub = rawSubCandidate.startsWith("file:") ||
+            rawSubCandidate.startsWith("content:") ||
+            rawSubCandidate.startsWith("/") ||
+            rawSubCandidate.contains("/data/user/") ||
+            rawSubCandidate.contains("/storage/emulated/")
+        val canonicalSubKey = if (isLocalSub) "" else R2UrlUtils.extractKeyFromAnyUrl(rawSubCandidate)
+        val finalSubUrl = when {
+            canonicalSubKey.isNotBlank() -> R2UrlUtils.buildUrl(canonicalSubKey)
+            !isLocalSub && subtitleUrl.isNotBlank() -> subtitleUrl
+            else -> ""
+        }
+        val cleanSubLang = subtitleLanguage.ifBlank { "en" }
+
+        val cleanDescription = stripMetadataTags(description)
+        val descriptionBuilder = StringBuilder(cleanDescription)
 
         return JSONObject().apply {
             put("id", id)
@@ -169,10 +198,28 @@ data class SupabaseMovieEntity(
             put("country", country.ifBlank { "USA" })
             put("is_trending", isTrending)
             put("phone_number", phoneNumber)
+            put("subtitle_key", canonicalSubKey)
+            put("subtitle_url", finalSubUrl)
+            put("subtitle_language", cleanSubLang)
+
+            if (canonicalSubKey.isNotBlank() || finalSubUrl.isNotBlank()) {
+                val subMeta = JSONObject().apply {
+                    put("subtitleKey", canonicalSubKey)
+                    put("subtitleUrl", finalSubUrl)
+                    put("subtitleLanguage", cleanSubLang)
+                }
+                if (descriptionBuilder.isNotEmpty()) descriptionBuilder.append("\n\n")
+                descriptionBuilder.append("<!--SUBTITLE_METADATA:").append(subMeta).append("-->")
+            }
+
             if (episodes.isNotEmpty()) {
                 val sortedEpisodes = episodes.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
                 val epArray = JSONArray()
                 for (ep in sortedEpisodes) {
+                    val rawEpSub = if (ep.subtitleKey.isNotBlank()) ep.subtitleKey else ep.subtitleUrl
+                    val isEpLocalSub = rawEpSub.startsWith("file:") || rawEpSub.startsWith("content:") || rawEpSub.startsWith("/")
+                    val epSubKey = if (isEpLocalSub) "" else R2UrlUtils.extractKeyFromAnyUrl(rawEpSub)
+                    val epSubUrl = if (epSubKey.isNotBlank()) R2UrlUtils.buildUrl(epSubKey) else if (!isEpLocalSub) ep.subtitleUrl else ""
                     val epObj = JSONObject().apply {
                         put("id", ep.id)
                         put("movieId", ep.movieId)
@@ -184,23 +231,98 @@ data class SupabaseMovieEntity(
                         put("videoStreamUrl", ep.videoStreamUrl)
                         put("durationMinutes", ep.durationMinutes)
                         put("fileSizeMb", ep.fileSizeMb)
+                        put("subtitleKey", epSubKey)
+                        put("subtitleUrl", epSubUrl)
+                        put("subtitleLanguage", ep.subtitleLanguage.ifBlank { "en" })
                     }
                     epArray.put(epObj)
                 }
                 put("episodes_json", epArray.toString())
                 put("episodes", epArray)
-                put("description", "$cleanDescription\n\n<!--EPISODES_METADATA:${epArray}-->")
-            } else {
-                put("description", cleanDescription)
+                if (descriptionBuilder.isNotEmpty()) descriptionBuilder.append("\n\n")
+                descriptionBuilder.append("<!--EPISODES_METADATA:").append(epArray).append("-->")
             }
+            put("description", descriptionBuilder.toString())
         }
     }
 
     companion object {
+        private val ISO_TIMESTAMP_REGEX = Regex(
+            """^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:?\d{2})?$"""
+        )
+
+        fun parseIsoTimestampMillis(raw: String?): Long? {
+            val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val match = ISO_TIMESTAMP_REGEX.matchEntire(clean) ?: return null
+            return try {
+                val year = match.groupValues[1].toInt()
+                val month = match.groupValues[2].toInt()
+                val day = match.groupValues[3].toInt()
+                val hour = match.groupValues[4].toInt()
+                val minute = match.groupValues[5].toInt()
+                val second = match.groupValues[6].toInt()
+                val fracRaw = match.groupValues[7]
+                val millis = if (fracRaw.isNotEmpty()) {
+                    fracRaw.take(3).padEnd(3, '0').toInt()
+                } else 0
+                val tzStr = match.groupValues[8]
+                val offsetMs = when {
+                    tzStr.isBlank() || tzStr == "Z" -> 0L
+                    else -> {
+                        val sign = if (tzStr.startsWith("-")) -1L else 1L
+                        val digits = tzStr.drop(1).replace(":", "")
+                        val tzH = digits.take(2).toIntOrNull() ?: 0
+                        val tzM = digits.drop(2).take(2).toIntOrNull() ?: 0
+                        sign * ((tzH * 60L) + tzM) * 60_000L
+                    }
+                }
+                val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+                cal.clear()
+                cal.set(year, month - 1, day, hour, minute, second)
+                cal.set(java.util.Calendar.MILLISECOND, millis)
+                cal.timeInMillis - offsetMs
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        private fun stripMetadataTags(raw: String): String {
+            return raw
+                .replace(Regex("""\s*<!--EPISODES_METADATA:[\s\S]*?-->"""), "")
+                .replace(Regex("""\s*<!--SUBTITLE_METADATA:[\s\S]*?-->"""), "")
+                .trimEnd()
+        }
+
+        private fun parseEpisodeFromJson(item: JSONObject, movieId: String, index: Int): Episode {
+            val epKey = R2UrlUtils.extractCleanVideoKey(item.optString("videoKey", ""), item.optString("videoStreamUrl", ""))
+            val epStream = if (epKey.isNotBlank()) R2UrlUtils.buildUrl(epKey) else item.optString("videoStreamUrl", "")
+            val rawSubKey = item.optString("subtitleKey", "")
+            val rawSubUrl = item.optString("subtitleUrl", "")
+            val epSubKey = R2UrlUtils.extractKeyFromAnyUrl(rawSubKey.ifBlank { rawSubUrl })
+            val epSubUrl = if (epSubKey.isNotBlank()) R2UrlUtils.buildUrl(epSubKey) else rawSubUrl
+            return Episode(
+                id = item.optString("id", "${movieId}_ep_${index + 1}"),
+                movieId = item.optString("movieId", movieId),
+                episodeNumber = item.optInt("episodeNumber", index + 1),
+                seasonNumber = item.optInt("seasonNumber", 1),
+                title = item.optString("title", "Episode ${index + 1}"),
+                description = item.optString("description", ""),
+                videoKey = epKey,
+                videoStreamUrl = epStream,
+                durationMinutes = item.optInt("durationMinutes", 45),
+                fileSizeMb = item.optLong("fileSizeMb", 250L),
+                subtitleKey = epSubKey,
+                subtitleUrl = epSubUrl,
+                subtitleLanguage = item.optString("subtitleLanguage", "en").ifBlank { "en" }
+            )
+        }
+
         fun fromDomain(movie: Movie): SupabaseMovieEntity {
             val canonicalVideoKey = R2UrlUtils.extractCleanVideoKey(movie.videoKey, movie.videoStreamUrl)
             val canonicalCoverKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.coverKey.isNotBlank()) movie.coverKey else movie.coverUrl)
             val canonicalCoverUrl = if (movie.coverUrl.isNotBlank()) movie.coverUrl else MovieCoverUtils.resolveCoverUrl(movie.title, "", movie.genres)
+            val canonicalSubKey = R2UrlUtils.extractKeyFromAnyUrl(if (movie.subtitleKey.isNotBlank()) movie.subtitleKey else movie.subtitleUrl)
+            val canonicalSubUrl = if (canonicalSubKey.isNotBlank()) R2UrlUtils.buildUrl(canonicalSubKey) else movie.subtitleUrl
 
             return SupabaseMovieEntity(
                 id = movie.id,
@@ -222,7 +344,10 @@ data class SupabaseMovieEntity(
                 isSwahiliTranslated = movie.isSwahiliTranslated,
                 phoneNumber = movie.phoneNumber,
                 country = movie.country.ifBlank { "USA" },
-                isTrending = movie.isTrending
+                isTrending = movie.isTrending,
+                subtitleKey = canonicalSubKey,
+                subtitleUrl = canonicalSubUrl,
+                subtitleLanguage = movie.subtitleLanguage.ifBlank { "en" }
             )
         }
 
@@ -258,6 +383,25 @@ data class SupabaseMovieEntity(
             val uploadStatus = obj.optString("upload_status", "completed").ifBlank { "completed" }
 
             val rawDescription = obj.optString("description", "")
+            val movieId = obj.optString("id")
+
+            // Subtitle column + description metadata fallback extraction
+            var rawSubKey = obj.optString("subtitle_key", "")
+            var rawSubUrl = obj.optString("subtitle_url", "")
+            var rawSubLang = obj.optString("subtitle_language", "en")
+            if (rawDescription.contains("<!--SUBTITLE_METADATA:")) {
+                try {
+                    val subJsonStr = rawDescription.substringAfter("<!--SUBTITLE_METADATA:").substringBefore("-->").trim()
+                    val subObj = JSONObject(subJsonStr)
+                    if (rawSubKey.isBlank()) rawSubKey = subObj.optString("subtitleKey", "")
+                    if (rawSubUrl.isBlank()) rawSubUrl = subObj.optString("subtitleUrl", "")
+                    if (rawSubLang.isBlank()) rawSubLang = subObj.optString("subtitleLanguage", "en")
+                } catch (_: Exception) {
+                }
+            }
+            val cleanSubKey = R2UrlUtils.extractKeyFromAnyUrl(rawSubKey.ifBlank { rawSubUrl })
+            val resolvedSubUrl = if (cleanSubKey.isNotBlank()) R2UrlUtils.buildUrl(cleanSubKey) else rawSubUrl
+
             val parsedEpisodes = mutableListOf<Episode>()
 
             // 1. Try reading episodes embedded in the description tag
@@ -267,22 +411,7 @@ data class SupabaseMovieEntity(
                     val epArray = JSONArray(jsonStr)
                     for (i in 0 until epArray.length()) {
                         val item = epArray.optJSONObject(i) ?: continue
-                        val epKey = R2UrlUtils.extractCleanVideoKey(item.optString("videoKey", ""), item.optString("videoStreamUrl", ""))
-                        val epStream = if (epKey.isNotBlank()) R2UrlUtils.buildUrl(epKey) else item.optString("videoStreamUrl", "")
-                        parsedEpisodes.add(
-                            Episode(
-                                id = item.optString("id", "${obj.optString("id")}_ep_${i + 1}"),
-                                movieId = item.optString("movieId", obj.optString("id")),
-                                episodeNumber = item.optInt("episodeNumber", i + 1),
-                                seasonNumber = item.optInt("seasonNumber", 1),
-                                title = item.optString("title", "Episode ${i + 1}"),
-                                description = item.optString("description", ""),
-                                videoKey = epKey,
-                                videoStreamUrl = epStream,
-                                durationMinutes = item.optInt("durationMinutes", 45),
-                                fileSizeMb = item.optLong("fileSizeMb", 250L)
-                            )
-                        )
+                        parsedEpisodes.add(parseEpisodeFromJson(item, movieId, i))
                     }
                 } catch (e: Exception) {
                     // Fall through to other sources
@@ -300,28 +429,12 @@ data class SupabaseMovieEntity(
                 if (epArray != null) {
                     for (i in 0 until epArray.length()) {
                         val item = epArray.optJSONObject(i) ?: continue
-                        val epKey = R2UrlUtils.extractCleanVideoKey(item.optString("videoKey", ""), item.optString("videoStreamUrl", ""))
-                        val epStream = if (epKey.isNotBlank()) R2UrlUtils.buildUrl(epKey) else item.optString("videoStreamUrl", "")
-                        parsedEpisodes.add(
-                            Episode(
-                                id = item.optString("id", "${obj.optString("id")}_ep_${i + 1}"),
-                                movieId = item.optString("movieId", obj.optString("id")),
-                                episodeNumber = item.optInt("episodeNumber", i + 1),
-                                seasonNumber = item.optInt("seasonNumber", 1),
-                                title = item.optString("title", "Episode ${i + 1}"),
-                                description = item.optString("description", ""),
-                                videoKey = epKey,
-                                videoStreamUrl = epStream,
-                                durationMinutes = item.optInt("durationMinutes", 45),
-                                fileSizeMb = item.optLong("fileSizeMb", 250L)
-                            )
-                        )
+                        parsedEpisodes.add(parseEpisodeFromJson(item, movieId, i))
                     }
                 }
             }
 
             // 3. Built-in seed for Special Ops Lioness if episodes are currently empty
-            val movieId = obj.optString("id")
             if (parsedEpisodes.isEmpty() && (rawTitle.contains("lioness", ignoreCase = true) || rawTitle.contains("special ops", ignoreCase = true))) {
                 parsedEpisodes.addAll(
                     listOf(
@@ -365,7 +478,7 @@ data class SupabaseMovieEntity(
                 )
             }
 
-            val cleanDescription = rawDescription.substringBefore("\n\n<!--EPISODES_METADATA:").substringBefore("<!--EPISODES_METADATA:").trimEnd()
+            val cleanDescription = stripMetadataTags(rawDescription)
 
             return SupabaseMovieEntity(
                 id = movieId,
@@ -389,6 +502,9 @@ data class SupabaseMovieEntity(
                 phoneNumber = obj.optString("phone_number", ""),
                 country = obj.optString("country", "USA").ifBlank { "USA" },
                 isTrending = obj.optBoolean("is_trending", false),
+                subtitleKey = cleanSubKey,
+                subtitleUrl = resolvedSubUrl,
+                subtitleLanguage = rawSubLang.ifBlank { "en" },
                 createdAt = obj.optString("created_at").takeIf { it.isNotBlank() },
                 updatedAt = obj.optString("updated_at").takeIf { it.isNotBlank() }
             )

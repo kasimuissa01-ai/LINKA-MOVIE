@@ -191,7 +191,10 @@ class FirestoreService {
                                 videoKey = (map["videoKey"] as? String) ?: "",
                                 videoStreamUrl = (map["videoStreamUrl"] as? String) ?: "",
                                 durationMinutes = (map["durationMinutes"] as? Number)?.toInt() ?: 45,
-                                fileSizeMb = (map["fileSizeMb"] as? Number)?.toLong() ?: 250L
+                                fileSizeMb = (map["fileSizeMb"] as? Number)?.toLong() ?: 250L,
+                                subtitleKey = (map["subtitleKey"] as? String) ?: "",
+                                subtitleUrl = (map["subtitleUrl"] as? String) ?: "",
+                                subtitleLanguage = ((map["subtitleLanguage"] as? String) ?: "en").ifBlank { "en" }
                             )
                         }
                     } else {
@@ -213,7 +216,10 @@ class FirestoreService {
                                             videoKey = obj.optString("videoKey", ""),
                                             videoStreamUrl = obj.optString("videoStreamUrl", ""),
                                             durationMinutes = obj.optInt("durationMinutes", 45),
-                                            fileSizeMb = obj.optLong("fileSizeMb", 250L)
+                                            fileSizeMb = obj.optLong("fileSizeMb", 250L),
+                                            subtitleKey = obj.optString("subtitleKey", ""),
+                                            subtitleUrl = obj.optString("subtitleUrl", ""),
+                                            subtitleLanguage = obj.optString("subtitleLanguage", "en").ifBlank { "en" }
                                         )
                                     )
                                 }
@@ -241,7 +247,10 @@ class FirestoreService {
                     uploadDate = uploadedAt,
                     episodes = episodesList.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })),
                     isSwahiliTranslated = doc.getBoolean("isSwahiliTranslated") ?: true,
-                    phoneNumber = doc.getString("phoneNumber") ?: ""
+                    phoneNumber = doc.getString("phoneNumber") ?: "",
+                    subtitleKey = doc.getString("subtitleKey") ?: "",
+                    subtitleUrl = doc.getString("subtitleUrl") ?: "",
+                    subtitleLanguage = (doc.getString("subtitleLanguage") ?: "en").ifBlank { "en" }
                 )
             }
         } catch (e: Exception) {
@@ -271,6 +280,9 @@ class FirestoreService {
                         put("videoStreamUrl", ep.videoStreamUrl)
                         put("durationMinutes", ep.durationMinutes)
                         put("fileSizeMb", ep.fileSizeMb)
+                        put("subtitleKey", ep.subtitleKey)
+                        put("subtitleUrl", ep.subtitleUrl)
+                        put("subtitleLanguage", ep.subtitleLanguage.ifBlank { "en" })
                     }
                     arr.put(obj)
                 }
@@ -288,7 +300,10 @@ class FirestoreService {
                     "videoKey" to ep.videoKey,
                     "videoStreamUrl" to ep.videoStreamUrl,
                     "durationMinutes" to ep.durationMinutes,
-                    "fileSizeMb" to ep.fileSizeMb
+                    "fileSizeMb" to ep.fileSizeMb,
+                    "subtitleKey" to ep.subtitleKey,
+                    "subtitleUrl" to ep.subtitleUrl,
+                    "subtitleLanguage" to ep.subtitleLanguage.ifBlank { "en" }
                 )
             }
 
@@ -309,7 +324,10 @@ class FirestoreService {
                 "episodes" to epMapList,
                 "episodesJson" to epJson,
                 "isSwahiliTranslated" to movie.isSwahiliTranslated,
-                "phoneNumber" to movie.phoneNumber
+                "phoneNumber" to movie.phoneNumber,
+                "subtitleKey" to movie.subtitleKey,
+                "subtitleUrl" to movie.subtitleUrl,
+                "subtitleLanguage" to movie.subtitleLanguage.ifBlank { "en" }
             )
             db.collection(COLLECTION_MOVIES).document(movie.id).set(data, SetOptions.merge()).await()
             return@withContext true
