@@ -76,13 +76,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.ViewList
-import androidx.compose.material.icons.filled.VolumeMute
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -142,6 +141,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import com.example.data.local.SubtitleStyleConfig
 import com.example.data.local.SubtitleStyleStore
 import com.example.data.local.WatchHistoryManager
 import com.example.data.repository.MovieRepository
@@ -151,6 +151,7 @@ import com.example.domain.model.DownloadStatus
 import com.example.domain.model.Episode
 import com.example.domain.model.Movie
 import com.example.presentation.components.MoviePosterCard
+import com.example.presentation.components.SubtitleCustomizerOverlay
 import com.example.presentation.viewmodel.DownloadViewModel
 import com.example.presentation.viewmodel.PlayerViewModel
 import com.example.util.EpisodePlaybackUtils
@@ -205,10 +206,10 @@ fun MovieDetailScreen(
     // Dedicated Inline ExoPlayer for instantaneous automatic playback
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
-    var isMuted by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showPlayerControls by remember { mutableStateOf(true) }
+    var showInlineSubtitleCustomizer by remember(movie.id) { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
 
     val inlinePlayer = remember(movie.id) {
@@ -256,9 +257,13 @@ fun MovieDetailScreen(
         }
     }
 
-    // Intercept hardware/gesture Back when in Fullscreen: exit fullscreen without leaving screen or stopping playback
-    BackHandler(enabled = isFullscreen) {
-        exitFullscreen()
+    // Intercept hardware/gesture Back: close subtitle customizer first, then exit fullscreen without leaving screen
+    BackHandler(enabled = isFullscreen || showInlineSubtitleCustomizer) {
+        if (showInlineSubtitleCustomizer) {
+            showInlineSubtitleCustomizer = false
+        } else {
+            exitFullscreen()
+        }
     }
 
     // Edge-to-edge immersive flags & keep-screen-on in Fullscreen mode
@@ -318,6 +323,12 @@ fun MovieDetailScreen(
     var resumeChoiceResolved by remember(movie.id, selectedEpisodeId) { mutableStateOf(false) }
     var resolvedInlineSubtitleUri by remember(movie.id, selectedEpisodeId) { mutableStateOf("") }
     var resolvedInlineSubtitleLang by remember(movie.id, selectedEpisodeId) { mutableStateOf("en") }
+
+    LaunchedEffect(isFullscreen, resolvedInlineSubtitleUri) {
+        if (!isFullscreen || resolvedInlineSubtitleUri.isBlank()) {
+            showInlineSubtitleCustomizer = false
+        }
+    }
 
     var skipResumePromptForEpisodeId by remember(movie.id) { mutableStateOf<String?>(null) }
     var autoAdvancedBanner by remember(movie.id) { mutableStateOf<String?>(null) }
@@ -1262,7 +1273,7 @@ fun MovieDetailScreen(
             Media3GestureOverlay(
                 player = inlinePlayer,
                 onSingleTap = {
-                    if (!showInlineResumePrompt) {
+                    if (!showInlineResumePrompt && !showInlineSubtitleCustomizer) {
                         showPlayerControls = !showPlayerControls
                     }
                 },
@@ -1757,7 +1768,10 @@ fun MovieDetailScreen(
 
             // Video Controls Scrim Overlay
             AnimatedVisibility(
-                visible = showPlayerControls && !showInlineResumePrompt && offlineNextMissingEpisode == null,
+                visible = showPlayerControls &&
+                    !showInlineSubtitleCustomizer &&
+                    !showInlineResumePrompt &&
+                    offlineNextMissingEpisode == null,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.fillMaxSize()
@@ -1769,7 +1783,7 @@ fun MovieDetailScreen(
                             .fillMaxSize()
                             .background(Color(0x77000000))
                     ) {
-                        // Top row: Back/Collapse, Title & Specs, Mute
+                        // Top row: Back/Collapse, Title & Specs, Subtitle Settings Gear
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1785,7 +1799,7 @@ fun MovieDetailScreen(
                                 IconButton(
                                     onClick = exitFullscreen,
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .background(Color(0x88000000))
                                         .testTag("fullscreen_exit_button")
@@ -1826,22 +1840,25 @@ fun MovieDetailScreen(
                                 }
                             }
 
-                            IconButton(
-                                onClick = {
-                                    isMuted = !isMuted
-                                    inlinePlayer.volume = if (isMuted) 0f else 1f
-                                },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0x88000000))
-                            ) {
-                                Icon(
-                                    imageVector = if (isMuted) Icons.Default.VolumeMute else Icons.Default.VolumeUp,
-                                    contentDescription = "Mute",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            if (resolvedInlineSubtitleUri.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        showPlayerControls = false
+                                        showInlineSubtitleCustomizer = true
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0x88000000))
+                                        .testTag("detail_subtitle_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Subtitle Settings",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -2059,24 +2076,28 @@ fun MovieDetailScreen(
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        isMuted = !isMuted
-                                        inlinePlayer.volume = if (isMuted) 0f else 1f
-                                    },
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x88000000))
-                                 ) {
-                                     Icon(
-                                         imageVector = if (isMuted) Icons.Default.VolumeMute else Icons.Default.VolumeUp,
-                                         contentDescription = "Mute",
-                                         tint = Color.White,
-                                         modifier = Modifier.size(20.dp)
-                                     )
-                                 }
-                             }
+                                if (resolvedInlineSubtitleUri.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            showPlayerControls = false
+                                            showInlineSubtitleCustomizer = true
+                                            enterFullscreen()
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x88000000))
+                                            .testTag("detail_inline_subtitle_settings_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Settings,
+                                            contentDescription = "Subtitle Settings",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
                          }
 
                         // Center Play / Pause
@@ -2197,6 +2218,52 @@ fun MovieDetailScreen(
                 }
             }
         }
+
+            // Live Subtitle Style Customizer Drawer + Left Preview (shown on top of gesture layer in fullscreen)
+            SubtitleCustomizerOverlay(
+                visible = showInlineSubtitleCustomizer &&
+                    isFullscreen &&
+                    resolvedInlineSubtitleUri.isNotBlank() &&
+                    !showInlineResumePrompt &&
+                    offlineNextMissingEpisode == null &&
+                    streamError == null,
+                style = subtitleStyle,
+                onColorSelected = { preset ->
+                    subtitleStyleStore.updateStyle { it.copy(colorPreset = preset) }
+                },
+                onFontSizeSelected = { sizeSp ->
+                    subtitleStyleStore.updateStyle {
+                        it.copy(
+                            fontSizeSp = sizeSp.coerceIn(
+                                SubtitleStyleConfig.MIN_FONT_SIZE_SP,
+                                SubtitleStyleConfig.MAX_FONT_SIZE_SP
+                            )
+                        )
+                    }
+                },
+                onPositionSelected = { bottomPad ->
+                    subtitleStyleStore.updateStyle {
+                        it.copy(
+                            bottomPaddingFraction = bottomPad.coerceIn(
+                                SubtitleStyleConfig.MIN_BOTTOM_PADDING_FRACTION,
+                                SubtitleStyleConfig.MAX_BOTTOM_PADDING_FRACTION
+                            )
+                        )
+                    }
+                },
+                onShadowChanged = { enabled ->
+                    subtitleStyleStore.updateStyle { it.copy(shadowEnabled = enabled) }
+                },
+                onBackgroundChanged = { enabled ->
+                    subtitleStyleStore.updateStyle { it.copy(backgroundEnabled = enabled) }
+                },
+                onReset = {
+                    subtitleStyleStore.resetToDefault()
+                },
+                onDismiss = {
+                    showInlineSubtitleCustomizer = false
+                }
+            )
         }
     }
 }

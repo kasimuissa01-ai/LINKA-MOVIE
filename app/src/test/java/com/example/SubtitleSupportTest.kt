@@ -172,27 +172,28 @@ class SubtitleSupportTest {
 
         val initial = store.currentStyle()
         assertEquals(SubtitleColorPreset.WHITE, initial.colorPreset)
+        assertEquals(15f, SubtitleStyleConfig.DEFAULT_FONT_SIZE_SP, 0.01f)
         assertEquals(SubtitleStyleConfig.DEFAULT_FONT_SIZE_SP, initial.fontSizeSp, 0.01f)
         assertEquals(SubtitleStyleConfig.DEFAULT_BOTTOM_PADDING_FRACTION, initial.bottomPaddingFraction, 0.001f)
         assertTrue(initial.shadowEnabled)
-        assertTrue(initial.backgroundEnabled)
+        assertFalse(initial.backgroundEnabled)
 
         store.setStyle(
             SubtitleStyleConfig(
                 colorPreset = SubtitleColorPreset.AMBER,
-                fontSizeSp = 26f,
+                fontSizeSp = 22f,
                 bottomPaddingFraction = 0.28f,
                 shadowEnabled = false,
-                backgroundEnabled = false
+                backgroundEnabled = true
             )
         )
 
         val updated = store.currentStyle()
         assertEquals(SubtitleColorPreset.AMBER, updated.colorPreset)
-        assertEquals(26f, updated.fontSizeSp, 0.01f)
+        assertEquals(22f, updated.fontSizeSp, 0.01f)
         assertEquals(0.28f, updated.bottomPaddingFraction, 0.001f)
         assertFalse(updated.shadowEnabled)
-        assertFalse(updated.backgroundEnabled)
+        assertTrue(updated.backgroundEnabled)
 
         store.resetToDefault()
         val reset = store.currentStyle()

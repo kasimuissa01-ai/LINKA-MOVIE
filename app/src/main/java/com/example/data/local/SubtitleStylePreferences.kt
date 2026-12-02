@@ -51,7 +51,7 @@ data class SubtitleStyleConfig(
     val fontSizeSp: Float = DEFAULT_FONT_SIZE_SP,
     val bottomPaddingFraction: Float = DEFAULT_BOTTOM_PADDING_FRACTION,
     val shadowEnabled: Boolean = true,
-    val backgroundEnabled: Boolean = true
+    val backgroundEnabled: Boolean = false
 ) {
     fun fontSizeStepIndex(): Int {
         return FONT_SIZE_STEPS.indices.minByOrNull { idx ->
@@ -65,11 +65,11 @@ data class SubtitleStyleConfig(
     }
 
     companion object {
-        val FONT_SIZE_STEPS = listOf(13f, 15f, 17f, 20f, 23f, 26f, 29f)
+        val FONT_SIZE_STEPS = listOf(11f, 13f, 15f, 17f, 19f, 22f, 25f)
         const val DEFAULT_FONT_SIZE_STEP_INDEX = 2
-        const val DEFAULT_FONT_SIZE_SP = 17f
-        const val MIN_FONT_SIZE_SP = 13f
-        const val MAX_FONT_SIZE_SP = 29f
+        const val DEFAULT_FONT_SIZE_SP = 15f
+        const val MIN_FONT_SIZE_SP = 11f
+        const val MAX_FONT_SIZE_SP = 25f
 
         const val MIN_BOTTOM_PADDING_FRACTION = 0.04f
         const val MAX_BOTTOM_PADDING_FRACTION = 0.42f
@@ -140,7 +140,7 @@ class SubtitleStyleStore private constructor(context: Context) {
         val bottomPad = prefs.getFloat(KEY_BOTTOM_PADDING, SubtitleStyleConfig.DEFAULT_BOTTOM_PADDING_FRACTION)
             .coerceIn(SubtitleStyleConfig.MIN_BOTTOM_PADDING_FRACTION, SubtitleStyleConfig.MAX_BOTTOM_PADDING_FRACTION)
         val shadow = prefs.getBoolean(KEY_SHADOW_ENABLED, true)
-        val background = prefs.getBoolean(KEY_BACKGROUND_ENABLED, true)
+        val background = prefs.getBoolean(KEY_BACKGROUND_ENABLED, false)
         return SubtitleStyleConfig(
             colorPreset = preset,
             fontSizeSp = sizeSp,
