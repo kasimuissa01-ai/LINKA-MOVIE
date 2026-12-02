@@ -95,16 +95,18 @@ fun AdminSubtitleSection(
     isOriginalLanguageHint: Boolean = true,
     adminViewModel: AdminViewModel?,
     onSubtitleChanged: (newUrlOrUri: String, preparedLocalUri: Uri?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sectionTitle: String? = null,
+    helperSubtitle: String? = null
 ) {
     val context = LocalContext.current
 
     var rawOriginalText by remember(subtitleUrl) { mutableStateOf<String?>(null) }
     var preparedExt by remember(subtitleUrl) { mutableStateOf(SubtitleUtils.guessExtension(subtitleUrl)) }
     var offsetMs by remember(subtitleUrl) { mutableLongStateOf(0L) }
-    var statusLabel by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var selectedFileName by remember { mutableStateOf<String?>(null) }
+    var statusLabel by remember(subtitleUrl) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(subtitleUrl) { mutableStateOf<String?>(null) }
+    var selectedFileName by remember(subtitleUrl) { mutableStateOf<String?>(null) }
 
     var showOnlinePullPanel by remember { mutableStateOf(false) }
     var onlineQuery by remember(defaultSearchTitle) { mutableStateOf(defaultSearchTitle) }
@@ -261,13 +263,13 @@ fun AdminSubtitleSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = "English Subtitle (.SRT / .VTT)",
+                            text = sectionTitle?.takeIf { it.isNotBlank() } ?: "English Subtitle (.SRT / .VTT)",
                             color = TextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isOriginalLanguageHint) {
+                            text = helperSubtitle?.takeIf { it.isNotBlank() } ?: if (isOriginalLanguageHint) {
                                 "Auto-shown on screen for Original movies & episodes"
                             } else {
                                 "Optional English CC track (toggleable by viewers)"

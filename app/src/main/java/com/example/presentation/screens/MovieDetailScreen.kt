@@ -418,7 +418,17 @@ fun MovieDetailScreen(
     }
 
     // Dynamic stream loading whenever selectedEpisodeId, movie, or verified offline status changes
-    LaunchedEffect(movie.id, selectedEpisodeId, downloads, isAnyOfflineCompleted, userSession.uid) {
+    LaunchedEffect(
+        movie.id,
+        selectedEpisodeId,
+        downloads,
+        isAnyOfflineCompleted,
+        userSession.uid,
+        movie.subtitleKey,
+        movie.subtitleUrl,
+        activeEpisode?.subtitleKey,
+        activeEpisode?.subtitleUrl
+    ) {
         val targetEpisode = sortedEpisodes.firstOrNull { it.id == selectedEpisodeId } ?: sortedEpisodes.firstOrNull()
         val epSpecificDownload = if (targetEpisode != null) {
             downloads.find { it.movieId == movie.id && it.episodeId == targetEpisode.id }

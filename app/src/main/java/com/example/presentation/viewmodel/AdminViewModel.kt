@@ -470,9 +470,19 @@ class AdminViewModel(
                         }
                     }
 
+                    val s1e1Sub = updatedEpisodes.firstOrNull { it.seasonNumber == 1 && it.episodeNumber == 1 }
+                    val syncedMovieSubKey = if (updatedEpisodes.isNotEmpty()) {
+                        s1e1Sub?.subtitleKey?.ifBlank { movieWithEpisodes.subtitleKey } ?: ""
+                    } else movieWithEpisodes.subtitleKey
+                    val syncedMovieSubUrl = if (updatedEpisodes.isNotEmpty()) {
+                        s1e1Sub?.subtitleUrl?.ifBlank { movieWithEpisodes.subtitleUrl } ?: ""
+                    } else movieWithEpisodes.subtitleUrl
+
                     val movieToSave = movieWithEpisodes.copy(
                         videoKey = cleanKey,
                         videoStreamUrl = publicR2Url,
+                        subtitleKey = syncedMovieSubKey,
+                        subtitleUrl = syncedMovieSubUrl,
                         uploadStatus = "completed",
                         episodes = updatedEpisodes
                     )
@@ -850,26 +860,37 @@ class AdminViewModel(
                 }
             }
 
-            // Upload movie-level subtitle if it is a new local URI
+            // Upload movie-level subtitle ONLY for single movies (or when no S1E1 episode owns it)
             var finalSubKey = movie.subtitleKey
             var finalSubUrl = movie.subtitleUrl
-            val rawMovieSub = movie.subtitleUrl.ifBlank { movie.subtitleKey }
-            if (rawMovieSub.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(rawMovieSub) && context != null) {
-                try {
-                    _uploadState.value = UploadProgressState(
-                        isUploading = true,
-                        statusMessage = "Uploading English subtitle to Cloudflare R2..."
-                    )
-                    val ext = SubtitleUtils.guessExtension(rawMovieSub)
-                    val (subKey, subUrl) = resolveAndUploadSubtitleIfNeeded(
-                        context = context,
-                        rawSubUrlOrKey = rawMovieSub,
-                        filenameBase = "${sanitizedTitle}_en.$ext"
-                    )
-                    finalSubKey = subKey
-                    finalSubUrl = subUrl
-                } catch (e: Exception) {
-                    Log.w("AdminViewModel", "Movie subtitle upload warning during update: ${e.message}")
+            if (effectiveEpisodes.isNotEmpty()) {
+                val s1e1 = effectiveEpisodes.firstOrNull { it.seasonNumber == 1 && it.episodeNumber == 1 }
+                if (s1e1 != null) {
+                    finalSubKey = s1e1.subtitleKey
+                    finalSubUrl = s1e1.subtitleUrl
+                } else {
+                    finalSubKey = ""
+                    finalSubUrl = ""
+                }
+            } else {
+                val rawMovieSub = movie.subtitleUrl.ifBlank { movie.subtitleKey }
+                if (rawMovieSub.isNotBlank() && SubtitleUtils.isLocalSubtitleUri(rawMovieSub) && context != null) {
+                    try {
+                        _uploadState.value = UploadProgressState(
+                            isUploading = true,
+                            statusMessage = "Uploading English subtitle to Cloudflare R2..."
+                        )
+                        val ext = SubtitleUtils.guessExtension(rawMovieSub)
+                        val (subKey, subUrl) = resolveAndUploadSubtitleIfNeeded(
+                            context = context,
+                            rawSubUrlOrKey = rawMovieSub,
+                            filenameBase = "${sanitizedTitle}_en.$ext"
+                        )
+                        finalSubKey = subKey
+                        finalSubUrl = subUrl
+                    } catch (e: Exception) {
+                        Log.w("AdminViewModel", "Movie subtitle upload warning during update: ${e.message}")
+                    }
                 }
             }
 
@@ -1065,9 +1086,12 @@ class AdminViewModel(
                 else -> MovieCoverUtils.resolveCoverUrl(latestMovie.title, "", latestMovie.genres)
             }
 
+            val isEditingS1E1 = updatedEpisode.seasonNumber == 1 && updatedEpisode.episodeNumber == 1
             val updatedMovie = latestMovie.copy(
                 coverKey = preservedCoverKey,
                 coverUrl = preservedCoverUrl,
+                subtitleKey = if (isEditingS1E1) updatedEpisode.subtitleKey else latestMovie.subtitleKey,
+                subtitleUrl = if (isEditingS1E1) updatedEpisode.subtitleUrl else latestMovie.subtitleUrl,
                 episodes = sortedEpisodes
             )
 

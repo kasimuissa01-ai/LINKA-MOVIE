@@ -296,4 +296,113 @@ class SubtitleSupportTest {
             player.release()
         }
     }
+
+    @Test
+    fun `resolveSubtitleUri keeps Episode 1 and Episode 2 subtitles isolated and prevents cross-over`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MovieRoomDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = com.example.data.repository.MovieRepository(
+                movieDao = db.movieDao(),
+                downloadDao = db.downloadDao(),
+                uploadStateDao = db.uploadStateDao(),
+                appContext = context
+            )
+            val ep1 = Episode(
+                id = "ser_s1e1",
+                movieId = "ser_1",
+                episodeNumber = 1,
+                seasonNumber = 1,
+                title = "Episode 1",
+                videoKey = "videos/ser_s1e1.mp4",
+                subtitleKey = "subtitles/ser_s1e1_en.srt",
+                subtitleUrl = "https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e1_en.srt"
+            )
+            val ep2WithSub = Episode(
+                id = "ser_s1e2",
+                movieId = "ser_1",
+                episodeNumber = 2,
+                seasonNumber = 1,
+                title = "Episode 2",
+                videoKey = "videos/ser_s1e2.mp4",
+                subtitleKey = "subtitles/ser_s1e2_en.srt",
+                subtitleUrl = "https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e2_en.srt"
+            )
+            val ep3WithoutSub = Episode(
+                id = "ser_s1e3",
+                movieId = "ser_1",
+                episodeNumber = 3,
+                seasonNumber = 1,
+                title = "Episode 3",
+                videoKey = "videos/ser_s1e3.mp4"
+            )
+            val series = Movie(
+                id = "ser_1",
+                title = "Test Series",
+                description = "Series test",
+                genres = listOf("Drama"),
+                videoKey = "videos/ser_s1e1.mp4",
+                subtitleKey = ep1.subtitleKey,
+                subtitleUrl = ep1.subtitleUrl,
+                episodes = listOf(ep1, ep2WithSub, ep3WithoutSub)
+            )
+
+            kotlinx.coroutines.runBlocking {
+                val sub1 = repo.resolveSubtitleUri(series, context, "ser_s1e1")
+                val sub2 = repo.resolveSubtitleUri(series, context, "ser_s1e2")
+                val sub3 = repo.resolveSubtitleUri(series, context, "ser_s1e3")
+
+                assertEquals("https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e1_en.srt", sub1)
+                assertEquals("https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e2_en.srt", sub2)
+                assertEquals("", sub3)
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `SupabaseMovieEntity preserves distinct subtitles for Episode 1 and Episode 2 independently`() {
+        val ep1 = Episode(
+            id = "ser_s1_e1",
+            movieId = "ser_2",
+            episodeNumber = 1,
+            seasonNumber = 1,
+            title = "Episode 1",
+            videoKey = "videos/ser_s1e1.mp4",
+            subtitleKey = "subtitles/ser_s1e1_en.srt",
+            subtitleUrl = "https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e1_en.srt"
+        )
+        val ep2 = Episode(
+            id = "ser_s1_e2",
+            movieId = "ser_2",
+            episodeNumber = 2,
+            seasonNumber = 1,
+            title = "Episode 2",
+            videoKey = "videos/ser_s1e2.mp4",
+            subtitleKey = "subtitles/ser_s1e2_en.vtt",
+            subtitleUrl = "https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e2_en.vtt"
+        )
+        val series = Movie(
+            id = "ser_2",
+            title = "Dual Episode Series",
+            description = "Synopsis",
+            genres = listOf("Action"),
+            videoKey = "videos/ser_s1e1.mp4",
+            subtitleKey = ep1.subtitleKey,
+            subtitleUrl = ep1.subtitleUrl,
+            episodes = listOf(ep1, ep2)
+        )
+
+        val json = SupabaseMovieEntity.fromDomain(series).toJsonObject()
+        val parsed = SupabaseMovieEntity.fromJsonObject(json).toDomain()
+
+        assertEquals(2, parsed.episodes.size)
+        assertEquals("subtitles/ser_s1e1_en.srt", parsed.episodes[0].subtitleKey)
+        assertEquals("https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e1_en.srt", parsed.episodes[0].subtitleUrl)
+        assertEquals("subtitles/ser_s1e2_en.vtt", parsed.episodes[1].subtitleKey)
+        assertEquals("https://movie-cdn.grapherkidd0.workers.dev/subtitles/ser_s1e2_en.vtt", parsed.episodes[1].subtitleUrl)
+    }
 }

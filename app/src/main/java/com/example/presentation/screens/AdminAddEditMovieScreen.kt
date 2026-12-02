@@ -205,7 +205,7 @@ fun AdminAddEditMovieScreen(
     var episodesList by remember(existingMovie?.id) {
         mutableStateOf(existingMovie?.episodes?.sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber })) ?: emptyList())
     }
-    var isSeries by remember(existingMovie?.id, episodesList.size) {
+    var isSeries by remember(existingMovie?.id) {
         mutableStateOf(existingMovie?.episodes?.isNotEmpty() == true)
     }
     var showEpisodeDialog by remember { mutableStateOf(false) }
@@ -1652,38 +1652,64 @@ fun AdminAddEditMovieScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // English Subtitle Manager (.SRT/.VTT from Device or Pull Online via SubDL/OpenSubtitles)
-        AdminSubtitleSection(
-            subtitleUrl = subtitleUrl,
-            defaultSearchTitle = title,
-            tmdbId = selectedTmdbId,
-            seasonNumber = if (isSeries) 1 else null,
-            episodeNumber = if (isSeries) 1 else null,
-            isOriginalLanguageHint = !isSwahiliTranslated,
-            adminViewModel = adminViewModel,
-            onSubtitleChanged = { newUrlOrUri, preparedUri ->
-                subtitleUrl = newUrlOrUri
-                if (isSeries) {
-                    val s1e1 = episodesList.firstOrNull { it.seasonNumber == 1 && it.episodeNumber == 1 }
-                    if (s1e1 != null && ((s1e1.subtitleUrl.isBlank() && s1e1.subtitleKey.isBlank()) || preparedUri != null)) {
-                        val cleanSubKey = if (newUrlOrUri.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(newUrlOrUri)) {
-                            R2UrlUtils.extractKeyFromAnyUrl(newUrlOrUri)
-                        } else ""
-                        val updatedS1E1 = s1e1.copy(
-                            subtitleKey = cleanSubKey,
-                            subtitleUrl = if (cleanSubKey.isNotBlank()) R2UrlUtils.buildUrl(cleanSubKey) else newUrlOrUri,
-                            subtitleLanguage = "en"
+        // English Subtitle Manager:
+        // - For Single Movies: attach the movie's subtitle directly here.
+        // - For TV Series once episodes exist or in Edit mode: manage subtitles strictly per-episode below
+        //   so uploading Episode 2's subtitle can never overwrite Episode 1 or the series record.
+        val hasListedS1E1 = episodesList.any { it.seasonNumber == 1 && it.episodeNumber == 1 }
+        val isSeriesManagedPerEpisode = (isSeries || episodesList.isNotEmpty()) && (existingMovie != null || hasListedS1E1)
+        if (isSeriesManagedPerEpisode) {
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = androidx.compose.foundation.BorderStroke(1.dp, ElectricBlue.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("series_subtitle_per_episode_notice")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = ElectricBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Episode Subtitles Managed Below",
+                            color = TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                        episodesList = episodesList.map { if (it.id == s1e1.id) updatedS1E1 else it }
-                        pendingEpisodeSubtitleUris = if (preparedUri != null) {
-                            pendingEpisodeSubtitleUris + (s1e1.id to preparedUri)
-                        } else {
-                            pendingEpisodeSubtitleUris - s1e1.id
-                        }
+                        Text(
+                            text = "In TV Series mode, upload each episode's subtitle (.SRT / .VTT) individually in Series Episodes & Seasons below (tap + SUB or EN SUB on Ep 1, Ep 2, etc.).",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
                     }
                 }
             }
-        )
+        } else {
+            AdminSubtitleSection(
+                subtitleUrl = subtitleUrl,
+                defaultSearchTitle = title,
+                tmdbId = selectedTmdbId,
+                seasonNumber = if (isSeries) 1 else null,
+                episodeNumber = if (isSeries) 1 else null,
+                isOriginalLanguageHint = !isSwahiliTranslated,
+                adminViewModel = adminViewModel,
+                sectionTitle = if (isSeries) "Episode 1 (S1E1) English Subtitle (.SRT / .VTT)" else null,
+                helperSubtitle = if (isSeries) "Applies ONLY to Season 1 Episode 1. Add Ep 2, 3... subtitles in Episodes below." else null,
+                onSubtitleChanged = { newUrlOrUri, _ ->
+                    subtitleUrl = newUrlOrUri
+                }
+            )
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -2062,19 +2088,23 @@ fun AdminAddEditMovieScreen(
                                             val hasEpSub = ep.subtitleKey.isNotBlank() ||
                                                 ep.subtitleUrl.isNotBlank() ||
                                                 pendingEpisodeSubtitleUris.containsKey(ep.id)
-                                            if (hasEpSub) {
-                                                Surface(
-                                                    color = Color(0xFF1B3D2B),
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "EN SUB",
-                                                        color = Color(0xFF69F0AE),
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                    )
-                                                }
+                                            Surface(
+                                                color = if (hasEpSub) Color(0xFF1B3D2B) else Color(0x33F59E0B),
+                                                shape = RoundedCornerShape(4.dp),
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        episodeBeingEdited = ep
+                                                        showEpisodeDialog = true
+                                                    }
+                                                    .testTag("episode_subtitle_button_${ep.id}")
+                                            ) {
+                                                Text(
+                                                    text = if (hasEpSub) "EN SUB" else "+ SUB",
+                                                    color = if (hasEpSub) Color(0xFF69F0AE) else AmberGold,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
                                             }
                                         }
                                         Text(
@@ -2100,12 +2130,31 @@ fun AdminAddEditMovieScreen(
                                     IconButton(
                                         onClick = {
                                             episodesList = episodesList.filterNot { it.id == ep.id }
+                                            pendingEpisodeUris = pendingEpisodeUris - ep.id
+                                            pendingEpisodeSubtitleUris = pendingEpisodeSubtitleUris - ep.id
                                         },
                                         modifier = Modifier.size(28.dp)
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = CinematicRed, modifier = Modifier.size(16.dp))
                                     }
                                 }
+                            }
+                        }
+
+                        if (pendingEpisodeSubtitleUris.isNotEmpty() || pendingEpisodeUris.isNotEmpty()) {
+                            Surface(
+                                color = AmberGold.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Pending episode changes ready — tap '${if (existingMovie != null) "Update TV Series & Episodes" else "Publish TV Series & Episodes"}' below to upload and save.",
+                                    color = AmberGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
                             }
                         }
 
@@ -2414,7 +2463,13 @@ fun AdminAddEditMovieScreen(
                             }
                             else -> Pair(streamUrl, "")
                         }
-                        val cleanSubTrimmed = subtitleUrl.trim()
+                        val s1e1ForMovieSub = finalEpisodesList.firstOrNull { it.seasonNumber == 1 && it.episodeNumber == 1 }
+                        val cleanSubTrimmed = if (finalEpisodesList.isNotEmpty()) {
+                            // Series subtitles live on each individual episode; keep movie-level fallback strictly synced to S1E1 (never Episode 2+)
+                            s1e1ForMovieSub?.subtitleUrl?.ifBlank { s1e1ForMovieSub.subtitleKey }?.trim().orEmpty()
+                        } else {
+                            subtitleUrl.trim()
+                        }
                         val resolvedSubKey = if (cleanSubTrimmed.isNotBlank() && !SubtitleUtils.isLocalSubtitleUri(cleanSubTrimmed)) {
                             R2UrlUtils.extractKeyFromAnyUrl(cleanSubTrimmed)
                         } else ""

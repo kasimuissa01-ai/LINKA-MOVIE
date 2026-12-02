@@ -201,12 +201,25 @@ fun AdminEpisodeEditDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (initialEpisode != null) "Edit Episode" else "Add New Episode",
-                        color = TextPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    val activeS = seasonNumber.toIntOrNull() ?: nextDefaultSeason
+                    val activeE = episodeNumber.toIntOrNull() ?: nextDefaultEpisodeNumber
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (initialEpisode != null) "Edit Episode • S${activeS}E${activeE}" else "Add Episode • S${activeS}E${activeE}",
+                            color = TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (seriesTitle.isNotBlank()) {
+                            Text(
+                                text = seriesTitle,
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
                     }
@@ -426,14 +439,18 @@ fun AdminEpisodeEditDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
+                val targetS = seasonNumber.toIntOrNull() ?: nextDefaultSeason
+                val targetE = episodeNumber.toIntOrNull() ?: nextDefaultEpisodeNumber
                 AdminSubtitleSection(
                     subtitleUrl = subtitleUrl,
                     defaultSearchTitle = seriesTitle.ifBlank { title },
                     tmdbId = tmdbId,
-                    seasonNumber = seasonNumber.toIntOrNull(),
-                    episodeNumber = episodeNumber.toIntOrNull(),
+                    seasonNumber = targetS,
+                    episodeNumber = targetE,
                     isOriginalLanguageHint = true,
                     adminViewModel = adminViewModel,
+                    sectionTitle = "S${targetS}E${targetE} English Subtitle (.SRT / .VTT)",
+                    helperSubtitle = "Saved strictly for Season $targetS Episode $targetE only",
                     onSubtitleChanged = { newUrlOrUri, preparedUri ->
                         subtitleUrl = newUrlOrUri
                         selectedSubtitleUri = preparedUri
@@ -760,19 +777,21 @@ fun AdminManageEpisodesModal(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
-                                            if (ep.subtitleKey.isNotBlank() || ep.subtitleUrl.isNotBlank()) {
-                                                Surface(
-                                                    color = Color(0xFF1B3D2B),
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "EN SUB",
-                                                        color = Color(0xFF69F0AE),
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                                    )
-                                                }
+                                            val hasEpSub = ep.subtitleKey.isNotBlank() || ep.subtitleUrl.isNotBlank()
+                                            Surface(
+                                                color = if (hasEpSub) Color(0xFF1B3D2B) else Color(0x33F59E0B),
+                                                shape = RoundedCornerShape(4.dp),
+                                                modifier = Modifier
+                                                    .clickable { episodeToEdit = ep }
+                                                    .testTag("modal_ep_sub_badge_${ep.id}")
+                                            ) {
+                                                Text(
+                                                    text = if (hasEpSub) "EN SUB" else "+ SUB",
+                                                    color = if (hasEpSub) Color(0xFF69F0AE) else Color(0xFFFBBF24),
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(2.dp))
