@@ -107,7 +107,7 @@ fun BottomUpdateAlert(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
                             CinematicRed,
-                            Color(0xFFFF5252),
+                            Color(0xFF8A8A8A),
                             CinematicRed.copy(alpha = 0.6f)
                         )
                     ),
@@ -121,7 +121,7 @@ fun BottomUpdateAlert(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF1E1418),
+                                Color(0xFF0A0A0A),
                                 SurfaceDark
                             )
                         )
@@ -142,9 +142,9 @@ fun BottomUpdateAlert(
                             .background(
                                 Brush.linearGradient(
                                     colors = when (downloadState) {
-                                        is UpdateDownloadState.ReadyToInstall -> listOf(Color(0xFF2E7D32), Color(0xFF4CAF50))
-                                        is UpdateDownloadState.Downloading -> listOf(ElectricBlue, Color(0xFF29B6F6))
-                                        else -> listOf(CinematicRed, Color(0xFFFF5252))
+                                        is UpdateDownloadState.ReadyToInstall -> listOf(Color(0xFF2E2E2E), Color(0xFF2E2E2E))
+                                        is UpdateDownloadState.Downloading -> listOf(ElectricBlue, Color(0xFF8A8A8A))
+                                        else -> listOf(CinematicRed, Color(0xFF8A8A8A))
                                     }
                                 )
                             ),
@@ -157,7 +157,7 @@ fun BottomUpdateAlert(
                                 else -> Icons.Default.RocketLaunch
                             },
                             contentDescription = "Update Available",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -190,7 +190,7 @@ fun BottomUpdateAlert(
                             ) {
                                 Text(
                                     text = "v${info.latestVersion}",
-                                    color = Color(0xFFFF8A80),
+                                    color = Color(0xFFC9C9C9),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -239,8 +239,8 @@ fun BottomUpdateAlert(
                             Button(
                                 onClick = { updateViewModel.retryInstall(context) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF2E7D32),
-                                    contentColor = Color.White
+                                    containerColor = Color(0xFF2E2E2E),
+                                    contentColor = Color(0xFFFFFFFF)
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -256,7 +256,7 @@ fun BottomUpdateAlert(
                                 onClick = { updateViewModel.startDownloadAndInstall(context) },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = CinematicRed,
-                                    contentColor = Color.White
+                                    contentColor = Color(0xFFFFFFFF)
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -300,7 +300,7 @@ fun BottomUpdateAlert(
                             )
                             Text(
                                 text = "${state.downloadedMb} MB / ${state.totalMb} MB (${(state.progress * 100).toInt()}%)",
-                                color = Color(0xFFFF8A80),
+                                color = Color(0xFFC9C9C9),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold
                             )

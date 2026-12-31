@@ -70,7 +70,7 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val state by movieViewModel.uiState.collectAsState()
-    val genres = listOf("All", "Zilizotafsiriwa", "Zisizotafsiriwa", "Trending", "Romance", "Zombies", "Action", "Horror", "Comedy", "Sci-Fi", "Animation", "Drama")
+    val genres = listOf("All", "Swahili Translated", "Not Translated", "Trending", "Romance", "Zombies", "Action", "Horror", "Comedy", "Sci-Fi", "Animation", "Drama")
     val countryFilters = listOf("All Countries" to null, "USA 🇺🇸" to "USA", "India 🇮🇳" to "India", "Korea 🇰🇷" to "Korea", "China 🇨🇳" to "China", "Tanzania 🇹🇿" to "Tanzania", "Nigeria 🇳🇬" to "Nigeria", "UK 🇬🇧" to "UK", "Japan 🇯🇵" to "Japan", "Turkey 🇹🇷" to "Turkey")
     val years = listOf(2026, 2025, 2024)
 
@@ -143,14 +143,14 @@ fun SearchScreen(
                         containerColor = SurfaceDark,
                         labelColor = TextSecondary,
                         selectedContainerColor = when (genre) {
-                            "Zilizotafsiriwa" -> AmberGold
-                            "Zisizotafsiriwa" -> ElectricBlue
+                            "Swahili Translated" -> AmberGold
+                            "Not Translated" -> ElectricBlue
                             else -> CinematicRed
                         },
                         selectedLabelColor = when (genre) {
-                            "Zilizotafsiriwa" -> Color.Black
-                            "Zisizotafsiriwa" -> Color.Black
-                            else -> Color.White
+                            "Swahili Translated" -> Color.Black
+                            "Not Translated" -> Color.Black
+                            else -> Color(0xFFFFFFFF)
                         }
                     ),
                     shape = CircleShape,
@@ -177,8 +177,8 @@ fun SearchScreen(
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = SurfaceDark,
                         labelColor = TextSecondary,
-                        selectedContainerColor = Color(0xFF2196F3),
-                        selectedLabelColor = Color.White
+                        selectedContainerColor = Color(0xFF2E2E2E),
+                        selectedLabelColor = Color(0xFFFFFFFF)
                     ),
                     shape = CircleShape,
                     modifier = Modifier.testTag("filter_country_$label")
@@ -215,7 +215,7 @@ fun SearchScreen(
                     }
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = "No movies found",
+                        text = if (state.searchQuery.isNotBlank()) "No such movie yet" else "No movies found",
                         color = TextPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold

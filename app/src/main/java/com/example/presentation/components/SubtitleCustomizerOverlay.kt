@@ -102,8 +102,8 @@ fun SubtitleCustomizerOverlay(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val drawerWidth = (maxWidth * 0.41f).coerceIn(276.dp, 380.dp)
-            val tealAccent = Color(0xFF00B4A6)
-            val greenToggle = Color(0xFF1DB954)
+            val tealAccent = Color(0xFF8A8A8A)
+            val greenToggle = Color(0xFF8A8A8A)
 
             Row(modifier = Modifier.fillMaxSize()) {
                 // Left Live Video & Preview Area (tapping outside closes the drawer cleanly)
@@ -124,7 +124,7 @@ fun SubtitleCustomizerOverlay(
                     }
                     val shadowSpec = if (style.shadowEnabled) {
                         val shadowColor = if (style.colorPreset == SubtitleColorPreset.BLACK) {
-                            Color.White.copy(alpha = 0.9f)
+                            Color(0xFFFFFFFF).copy(alpha = 0.9f)
                         } else {
                             Color.Black.copy(alpha = 0.95f)
                         }
@@ -165,7 +165,7 @@ fun SubtitleCustomizerOverlay(
                 // Right Translucent Style Drawer
                 Surface(
                     color = Color(0xE01B1E24),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                    border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.08f)),
                     modifier = Modifier
                         .animateEnterExit(
                             enter = slideInHorizontally(tween(240)) { it },
@@ -211,7 +211,7 @@ fun SubtitleCustomizerOverlay(
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Close Subtitle Settings",
-                                    tint = Color.White.copy(alpha = 0.85f),
+                                    tint = Color(0xFFFFFFFF).copy(alpha = 0.85f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -239,7 +239,7 @@ fun SubtitleCustomizerOverlay(
                                             .size(36.dp)
                                             .then(
                                                 if (isSelected) {
-                                                    Modifier.border(1.8.dp, Color.White, CircleShape)
+                                                    Modifier.border(1.8.dp, Color(0xFFFFFFFF), CircleShape)
                                                 } else {
                                                     Modifier
                                                 }
@@ -255,7 +255,7 @@ fun SubtitleCustomizerOverlay(
                                                     if (preset == SubtitleColorPreset.BLACK && !isSelected) {
                                                         Modifier.border(
                                                             1.dp,
-                                                            Color.White.copy(alpha = 0.25f),
+                                                            Color(0xFFFFFFFF).copy(alpha = 0.25f),
                                                             CircleShape
                                                         )
                                                     } else {
@@ -296,7 +296,7 @@ fun SubtitleCustomizerOverlay(
                                 Icon(
                                     imageVector = Icons.Default.ZoomOut,
                                     contentDescription = "Decrease subtitle size",
-                                    tint = Color.White.copy(alpha = 0.9f),
+                                    tint = Color(0xFFFFFFFF).copy(alpha = 0.9f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -309,11 +309,11 @@ fun SubtitleCustomizerOverlay(
                                 valueRange = 0f..sizeSteps.lastIndex.toFloat(),
                                 steps = (sizeSteps.size - 2).coerceAtLeast(0),
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
+                                    thumbColor = Color(0xFFFFFFFF),
                                     activeTrackColor = tealAccent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                                    activeTickColor = Color.White.copy(alpha = 0.85f),
-                                    inactiveTickColor = Color.White.copy(alpha = 0.65f)
+                                    inactiveTrackColor = Color(0xFFFFFFFF).copy(alpha = 0.24f),
+                                    activeTickColor = Color(0xFFFFFFFF).copy(alpha = 0.85f),
+                                    inactiveTickColor = Color(0xFFFFFFFF).copy(alpha = 0.65f)
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -331,7 +331,7 @@ fun SubtitleCustomizerOverlay(
                                 Icon(
                                     imageVector = Icons.Default.ZoomIn,
                                     contentDescription = "Increase subtitle size",
-                                    tint = Color.White.copy(alpha = 0.9f),
+                                    tint = Color(0xFFFFFFFF).copy(alpha = 0.9f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -364,7 +364,7 @@ fun SubtitleCustomizerOverlay(
                                 Icon(
                                     imageVector = Icons.Default.VerticalAlignBottom,
                                     contentDescription = "Move subtitles lower",
-                                    tint = Color.White.copy(alpha = 0.9f),
+                                    tint = Color(0xFFFFFFFF).copy(alpha = 0.9f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -375,9 +375,9 @@ fun SubtitleCustomizerOverlay(
                                 },
                                 valueRange = 0f..1f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
+                                    thumbColor = Color(0xFFFFFFFF),
                                     activeTrackColor = tealAccent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                                    inactiveTrackColor = Color(0xFFFFFFFF).copy(alpha = 0.24f)
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -395,7 +395,7 @@ fun SubtitleCustomizerOverlay(
                                 Icon(
                                     imageVector = Icons.Default.VerticalAlignTop,
                                     contentDescription = "Move subtitles higher",
-                                    tint = Color.White.copy(alpha = 0.9f),
+                                    tint = Color(0xFFFFFFFF).copy(alpha = 0.9f),
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -421,10 +421,10 @@ fun SubtitleCustomizerOverlay(
                                 checked = style.shadowEnabled,
                                 onCheckedChange = onShadowChanged,
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
+                                    checkedThumbColor = Color(0xFFFFFFFF),
                                     checkedTrackColor = greenToggle,
-                                    uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                                    uncheckedThumbColor = Color(0xFFFFFFFF),
+                                    uncheckedTrackColor = Color(0xFFFFFFFF).copy(alpha = 0.22f),
                                     uncheckedBorderColor = Color.Transparent
                                 ),
                                 modifier = Modifier.testTag("subtitle_shadow_switch")
@@ -451,10 +451,10 @@ fun SubtitleCustomizerOverlay(
                                 checked = style.backgroundEnabled,
                                 onCheckedChange = onBackgroundChanged,
                                 colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
+                                    checkedThumbColor = Color(0xFFFFFFFF),
                                     checkedTrackColor = greenToggle,
-                                    uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = Color.White.copy(alpha = 0.22f),
+                                    uncheckedThumbColor = Color(0xFFFFFFFF),
+                                    uncheckedTrackColor = Color(0xFFFFFFFF).copy(alpha = 0.22f),
                                     uncheckedBorderColor = Color.Transparent
                                 ),
                                 modifier = Modifier.testTag("subtitle_background_switch")
@@ -472,7 +472,7 @@ fun SubtitleCustomizerOverlay(
                                 onClick = onReset,
                                 shape = RoundedCornerShape(8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = 0.14f),
+                                    containerColor = Color(0xFFFFFFFF).copy(alpha = 0.14f),
                                     contentColor = TextPrimary
                                 ),
                                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),

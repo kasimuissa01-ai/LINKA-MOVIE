@@ -106,7 +106,7 @@ fun AppUpdateDialog(
                         .clip(CircleShape)
                         .background(
                             Brush.linearGradient(
-                                colors = listOf(CinematicRed, Color(0xFFFF5252))
+                                colors = listOf(CinematicRed, Color(0xFF8A8A8A))
                             )
                         ),
                     contentAlignment = Alignment.Center
@@ -118,7 +118,7 @@ fun AppUpdateDialog(
                             else -> Icons.Default.RocketLaunch
                         },
                         contentDescription = "App Update",
-                        tint = Color.White,
+                        tint = Color(0xFFFFFFFF),
                         modifier = Modifier.size(32.dp)
                     )
                 }
@@ -263,7 +263,7 @@ fun AppUpdateDialog(
 
                     is UpdateDownloadState.ReadyToInstall -> {
                         Surface(
-                            color = Color(0xFF1B3D2B),
+                            color = Color(0xFF161616),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -271,11 +271,11 @@ fun AppUpdateDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(10.dp)
                             ) {
-                                Icon(Icons.Default.DownloadDone, contentDescription = null, tint = Color(0xFF4CAF50), modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.DownloadDone, contentDescription = null, tint = Color(0xFF2E2E2E), modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = "Download complete! Tap Install to update.",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -306,8 +306,8 @@ fun AppUpdateDialog(
                         Button(
                             onClick = { updateViewModel.retryInstall(context) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF2E7D32),
-                                contentColor = Color.White
+                                containerColor = Color(0xFF2E2E2E),
+                                contentColor = Color(0xFFFFFFFF)
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -326,7 +326,7 @@ fun AppUpdateDialog(
                             onClick = { updateViewModel.startDownloadAndInstall(context) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CinematicRed,
-                                contentColor = Color.White
+                                contentColor = Color(0xFFFFFFFF)
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier

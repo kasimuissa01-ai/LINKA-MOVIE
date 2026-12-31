@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import com.example.util.R2UrlUtils
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -114,6 +116,15 @@ class R2UploadManager(
 
     fun getServiceUrl(): String = serviceUrl
 
+    private suspend fun authHeader(): String {
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: throw IOException("Admin login required for upload")
+        val token = user.getIdToken(false).await().token
+            ?: throw IOException("Could not get admin token")
+        return "Bearer $token"
+    }
+
+
     /**
      * Resolves the filename, filesize, and MIME type from an Android Content or File Uri.
      */
@@ -198,6 +209,7 @@ class R2UploadManager(
 
         val request = Request.Builder()
             .url(endpoint)
+            .header("Authorization", authHeader())
             .post(RequestBody.create("application/json; charset=utf-8".toMediaTypeOrNull(), payload.toString()))
             .build()
 
@@ -367,6 +379,7 @@ class R2UploadManager(
 
         val request = Request.Builder()
             .url(endpoint)
+            .header("Authorization", authHeader())
             .post(RequestBody.create("application/json; charset=utf-8".toMediaTypeOrNull(), payload.toString()))
             .build()
 
@@ -408,6 +421,7 @@ class R2UploadManager(
 
             val request = Request.Builder()
                 .url(endpoint)
+                .header("Authorization", authHeader())
                 .post(RequestBody.create("application/json; charset=utf-8".toMediaTypeOrNull(), payload.toString()))
                 .build()
 

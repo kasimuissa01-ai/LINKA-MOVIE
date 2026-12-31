@@ -1,32 +1,39 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
 
 private val MovieRoomDarkColorScheme = darkColorScheme(
-    primary = CinematicRed,
-    onPrimary = Color.White,
-    primaryContainer = CinematicRedDark,
-    onPrimaryContainer = Color.White,
-    secondary = AmberGold,
-    onSecondary = ObsidianBlack,
-    tertiary = ElectricBlue,
-    onTertiary = ObsidianBlack,
-    background = ObsidianBlack,
-    onBackground = TextPrimary,
-    surface = SurfaceDark,
-    onSurface = TextPrimary,
-    surfaceVariant = SurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    outline = DividerDark
+    primary = LinkaCream,               // buttons / hover / pressed / selected: cream
+    onPrimary = LinkaBackground,        // dark text on cream
+    primaryContainer = LinkaPrimary,
+    onPrimaryContainer = LinkaCream,
+    secondary = LinkaSoft,
+    onSecondary = LinkaBackground,
+    secondaryContainer = LinkaSurface,
+    onSecondaryContainer = LinkaCream,
+    tertiary = LinkaMuted,
+    onTertiary = LinkaCream,
+    tertiaryContainer = LinkaSurface,
+    onTertiaryContainer = LinkaSoft,
+    background = LinkaBackground,
+    onBackground = LinkaCream,
+    surface = LinkaSurface,
+    onSurface = LinkaCream,
+    surfaceVariant = LinkaPrimary,
+    onSurfaceVariant = LinkaSoft,
+    outline = LinkaMuted,
+    outlineVariant = LinkaPrimary,
+    error = LinkaSoft,
+    onError = LinkaBackground,
+    errorContainer = LinkaSurface,
+    onErrorContainer = LinkaCream
 )
 
 @Composable
 fun MovieRoomTheme(
-    darkTheme: Boolean = true, // Streaming apps default to dark cinematic mode
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(

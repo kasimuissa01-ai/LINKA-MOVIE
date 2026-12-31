@@ -110,7 +110,7 @@ fun MoviePosterCard(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0xFF1E1E28), Color(0xFF121218))
+                                    listOf(Color(0xFF161616), Color(0xFF0A0A0A))
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -128,7 +128,7 @@ fun MoviePosterCard(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color(0xFF261820), Color(0xFF140F16))
+                                    listOf(Color(0xFF161616), Color(0xFF0A0A0A))
                                 )
                             ),
                         contentAlignment = Alignment.Center

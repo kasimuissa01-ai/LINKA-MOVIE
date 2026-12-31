@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
@@ -55,11 +58,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -153,6 +161,7 @@ fun AdminAnalyticsScreen(
     val selectedSortOption by analyticsViewModel.selectedSortOption.collectAsState()
     val searchQuery by analyticsViewModel.searchQuery.collectAsState()
     val selectedDrilldownMovie by analyticsViewModel.selectedMovieDrilldown.collectAsState()
+    var showDemoCharts by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -183,7 +192,7 @@ fun AdminAnalyticsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
 
@@ -240,7 +249,7 @@ fun AdminAnalyticsScreen(
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = CinematicRed,
-                            selectedLabelColor = Color.White,
+                            selectedLabelColor = Color(0xFFFFFFFF),
                             containerColor = SurfaceDark,
                             labelColor = TextSecondary
                         ),
@@ -276,6 +285,10 @@ fun AdminAnalyticsScreen(
                 }
 
                 is AnalyticsUiState.Error -> {
+                  if (showDemoCharts) {
+                    DemoChartsPreview(onBack = { showDemoCharts = false })
+                  } else {
+                    Column {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
                         shape = RoundedCornerShape(14.dp),
@@ -316,12 +329,18 @@ fun AdminAnalyticsScreen(
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
                                 onClick = { analyticsViewModel.refresh() },
-                                colors = ButtonDefaults.buttonColors(containerColor = CinematicRed)
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFFFFF), contentColor = Color(0xFF0A0A0A))
                             ) {
                                 Text("Retry Connection")
                             }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            TextButton(onClick = { showDemoCharts = true }) {
+                                Text("Preview charts with DEMO data (not real)", color = TextSecondary)
+                            }
                         }
                     }
+                    }
+                  }
                 }
 
                 is AnalyticsUiState.Empty -> {
@@ -356,7 +375,15 @@ fun AdminAnalyticsScreen(
                                 fontSize = 12.sp,
                                 textAlign = TextAlign.Center
                             )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            TextButton(onClick = { showDemoCharts = true }) {
+                                Text("Preview charts with DEMO data (not real)", color = TextSecondary)
+                            }
                         }
+                    }
+                    if (showDemoCharts) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        DemoChartsPreview(onBack = { showDemoCharts = false })
                     }
                 }
 
@@ -441,7 +468,7 @@ private fun AnalyticsDashboardContent(
                     value = summary.activeToday.toString(),
                     subtitle = "DAU (${summary.active7d} 7D / ${summary.active30d} 30D)",
                     icon = Icons.Default.Visibility,
-                    accentColor = Color(0xFF69F0AE),
+                    accentColor = Color(0xFFC9C9C9),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -470,6 +497,65 @@ private fun AnalyticsDashboardContent(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        // New installs vs Updates vs Active. New installs (firstOpens) and
+        // Active come from the server summary. The summary has no updates
+        // total and older versions never sent app_updated, so Updates only
+        // counts app_updated events in the recent activity sample and is
+        // labelled as such -- it is not a total, and shows no number until
+        // such events exist.
+        item {
+            val recentUpdates = summary.recentEvents.count { it.eventName == "app_updated" }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricCard("NEW INSTALLS", summary.firstOpens.toString(),
+                    "first opens in period", Icons.Default.Devices, Color(0xFFFFFFFF), Modifier.weight(1f))
+                MetricCard(
+                    "UPDATES",
+                    if (recentUpdates > 0) recentUpdates.toString() else "—",
+                    if (recentUpdates > 0) "in recent sample, not a total" else "tracking starts with this version",
+                    Icons.Default.SystemUpdate, Color(0xFFC9C9C9), Modifier.weight(1f)
+                )
+                MetricCard("ACTIVE TODAY", summary.activeToday.toString(),
+                    "${summary.active7d} in 7D / ${summary.active30d} in 30D",
+                    Icons.Default.Visibility, TextSecondary, Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Updates tracking starts with this version: older versions did not send app_updated, " +
+                    "and the server summary does not return an updates total yet. " +
+                    "The Updates card only counts app_updated events in the recent activity sample.",
+                color = TextTertiary,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
+            )
+        }
+
+        // CRM KPIs: returning / errors / downloads in recent activity
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricCard("RETURNING", summary.returningInstallations.toString(),
+                    "of ${summary.totalInstallations} installs", Icons.Default.Visibility, AmberGold, Modifier.weight(1f))
+                MetricCard("PLAYBACK ERRORS", summary.playbackErrors.toString(),
+                    "in selected period", Icons.Default.ErrorOutline, TextSecondary, Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricCard("DOWNLOADS (RECENT)", summary.recentEvents.count { it.eventName.contains("download", true) }.toString(),
+                    "in recent activity sample", Icons.Default.PlayArrow, TextSecondary, Modifier.weight(1f))
+                Spacer(modifier = Modifier.weight(1f))
+            }
+        }
+
+        // Charts from the same real summary (no extra data source)
+        item { AudienceDonutCard(summary) }
+        item { ActiveUsersBarCard(summary) }
+        if (summary.movieStats.isNotEmpty()) {
+            item { TopMoviesBarCard(summary.movieStats) }
+            item { CompletionLineCard(summary.movieStats) }
+        }
+        if (summary.recentEvents.isNotEmpty()) {
+            item { EventMixDonutCard(summary) }
         }
 
         // 2. Explanatory Note (Distinguishing installs from humans & watch time rules)
@@ -721,7 +807,7 @@ private fun MoviePerformanceCard(
                     Text(" • ", color = TextTertiary, fontSize = 11.sp)
                     Text(
                         text = item.totalWatchHoursFormatted,
-                        color = Color(0xFF69F0AE),
+                        color = Color(0xFFC9C9C9),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -757,8 +843,10 @@ private fun MoviePerformanceCard(
 private fun RecentActivityRow(event: com.example.data.analytics.RecentActivityItem) {
     val (badgeText, badgeColor) = when (event.eventName) {
         "movie_started" -> Pair("STARTED", AmberGold)
-        "movie_completed" -> Pair("COMPLETED", Color(0xFF69F0AE))
+        "movie_completed" -> Pair("COMPLETED", Color(0xFFC9C9C9))
         "first_open" -> Pair("NEW INSTALL", ElectricBlue)
+        "app_updated" -> Pair("UPDATED", Color(0xFFFFFFFF))
+        "app_opened" -> Pair("OPENED", Color(0xFFC9C9C9))
         "playback_error" -> Pair("ERROR", CinematicRed)
         "movie_progress" -> Pair("PROGRESS", Color.Gray)
         else -> Pair(event.eventName.uppercase().take(8), TextSecondary)
@@ -906,5 +994,245 @@ private fun StatDetailRow(label: String, value: String) {
     ) {
         Text(label, color = TextSecondary, fontSize = 12.sp)
         Text(value, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+
+// ---------------- CRM charts (custom Canvas, no new dependency) ----------------
+private val ChartColors = listOf(
+    Color(0xFFFFFFFF), Color(0xFFC9C9C9), Color(0xFF8A8A8A),
+    Color(0xFF2E2E2E), Color(0xFF222222)
+)
+
+@Composable
+private fun ChartCard(title: String, subtitle: String, content: @Composable () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = TextSecondary, fontSize = 11.sp)
+            Spacer(modifier = Modifier.height(14.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DonutChart(slices: List<Pair<String, Long>>, centerLabel: String, centerValue: String) {
+    val total = slices.sumOf { it.second }.coerceAtLeast(1L)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.size(150.dp)) {
+                var start = -90f
+                val stroke = 34f
+                val inset = stroke / 2f
+                slices.forEachIndexed { i, (_, v) ->
+                    val sweep = 360f * v.toFloat() / total.toFloat()
+                    if (sweep > 0f) drawArc(
+                        color = ChartColors[i % ChartColors.size],
+                        startAngle = start, sweepAngle = sweep, useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        style = Stroke(width = stroke)
+                    )
+                    start += sweep
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(centerValue, color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                Text(centerLabel, color = TextSecondary, fontSize = 10.sp)
+            }
+        }
+        Spacer(modifier = Modifier.width(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+            slices.forEachIndexed { i, (label, v) ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(10.dp).clip(CircleShape).background(ChartColors[i % ChartColors.size]))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(label, color = TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text("$v (${v * 100 / total}%)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudienceDonutCard(summary: AdminAnalyticsSummary) {
+    val other = (summary.totalInstallations - summary.returningInstallations - summary.firstOpens).coerceAtLeast(0L)
+    ChartCard("Audience mix", "Returning vs new vs other installations (real summary)") {
+        DonutChart(
+            slices = listOf(
+                "Returning" to summary.returningInstallations,
+                "First opens" to summary.firstOpens,
+                "Other installs" to other
+            ),
+            centerLabel = "installs",
+            centerValue = summary.totalInstallations.toString()
+        )
+    }
+}
+
+@Composable
+private fun EventMixDonutCard(summary: AdminAnalyticsSummary) {
+    val grouped = summary.recentEvents.groupingBy {
+        when {
+            it.eventName.contains("download", true) -> "Downloads"
+            it.eventName == "movie_completed" -> "Completed"
+            it.eventName == "movie_started" -> "Started"
+            it.eventName == "playback_error" -> "Errors"
+            it.eventName == "first_open" -> "First open"
+            it.eventName == "app_updated" -> "Updated"
+            else -> "Other"
+        }
+    }.eachCount().entries.sortedByDescending { it.value }
+        .map { it.key to it.value.toLong() }
+    ChartCard("Recent activity mix", "Event types in the recent activity sample (real)") {
+        DonutChart(grouped, "events", summary.recentEvents.size.toString())
+    }
+}
+
+@Composable
+private fun ActiveUsersBarCard(summary: AdminAnalyticsSummary) {
+    val bars = listOf("Today" to summary.activeToday, "7 days" to summary.active7d, "30 days" to summary.active30d)
+    val max = bars.maxOf { it.second }.coerceAtLeast(1L)
+    ChartCard("Active installations", "Today / 7 days / 30 days (real summary)") {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(170.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            bars.forEachIndexed { i, (label, v) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(v.toString(), color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        Modifier.width(54.dp)
+                            .height((110f * v.toFloat() / max.toFloat()).coerceAtLeast(4f).dp)
+                            .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                            .background(ChartColors[i % ChartColors.size])
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(label, color = TextSecondary, fontSize = 11.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopMoviesBarCard(movies: List<MovieAnalyticsItem>) {
+    val top = movies.sortedByDescending { it.totalPlays }.take(5)
+    val max = top.maxOfOrNull { it.totalPlays }?.coerceAtLeast(1L) ?: 1L
+    ChartCard("Top movies by plays", "Real plays in selected period") {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            top.forEachIndexed { i, m ->
+                Column {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(m.title, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("${m.totalPlays} plays • ${m.uniqueViewers} viewers",
+                            color = TextSecondary, fontSize = 11.sp)
+                    }
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Box(Modifier.fillMaxWidth().height(12.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF0A0A0A))) {
+                        Box(
+                            Modifier.fillMaxWidth(m.totalPlays.toFloat() / max.toFloat())
+                                .fillMaxHeight().clip(RoundedCornerShape(6.dp))
+                                .background(ChartColors[i % ChartColors.size])
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletionLineCard(movies: List<MovieAnalyticsItem>) {
+    val top = movies.sortedByDescending { it.totalPlays }.take(5)
+    ChartCard("Completion rate", "Top titles by plays — % watched to >=90% (real)") {
+        Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
+            val pad = 24f
+            val w = size.width - pad * 2
+            val h = size.height - pad * 2
+            // gridlines 0/50/100%
+            listOf(0f, 0.5f, 1f).forEach { f ->
+                val y = pad + h * (1f - f)
+                drawLine(Color(0x33FFFFFF), Offset(pad, y), Offset(pad + w, y), strokeWidth = 1.5f)
+            }
+            val pts = top.mapIndexed { i, m ->
+                val x = if (top.size == 1) pad + w / 2 else pad + w * i / (top.size - 1)
+                val y = pad + h * (1f - (m.completionRate / 100.0).toFloat().coerceIn(0f, 1f))
+                Offset(x, y)
+            }
+            for (i in 0 until pts.size - 1) {
+                drawLine(Color(0xFFFFFFFF), pts[i], pts[i + 1], strokeWidth = 4f)
+            }
+            pts.forEach { drawCircle(Color(0xFFC9C9C9), radius = 9f, center = it) }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            top.forEach { m ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                    Text("${m.completionRate.toInt()}%", color = TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(m.title.take(10), color = TextSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DemoChartsPreview(onBack: () -> Unit) {
+    // Clearly-labelled DEMO only: shown when real server summary is unavailable.
+    val demo = remember {
+        AdminAnalyticsSummary(
+            periodDays = 30, totalInstallations = 120, firstOpens = 18,
+            activeToday = 24, active7d = 61, active30d = 98,
+            returningInstallations = 74, totalPlays = 340,
+            totalWatchSeconds = 612000, totalWatchHours = 170.0,
+            avgWatchSecondsPerPlay = 1800, playbackErrors = 6,
+            movieStats = listOf(
+                MovieAnalyticsItem("d1", "Demo Romance", "", 52, 96, 201600, 2100, 68.0),
+                MovieAnalyticsItem("d2", "Demo Action", "", 44, 81, 145800, 1800, 54.0),
+                MovieAnalyticsItem("d3", "Demo Comedy", "", 31, 57, 85500, 1500, 47.0),
+                MovieAnalyticsItem("d4", "Demo Horror", "", 22, 39, 54600, 1400, 39.0),
+                MovieAnalyticsItem("d5", "Demo Drama", "", 18, 28, 42000, 1500, 61.0)
+            ),
+            recentEvents = listOf(
+                com.example.data.analytics.RecentActivityItem("e1", "movie_started", "demo…", "demo…", "d1", "Demo Romance", 0, ""),
+                com.example.data.analytics.RecentActivityItem("e2", "movie_completed", "demo…", "demo…", "d1", "Demo Romance", 5400, ""),
+                com.example.data.analytics.RecentActivityItem("e3", "download_started", "demo…", "demo…", "d2", "Demo Action", 0, ""),
+                com.example.data.analytics.RecentActivityItem("e4", "first_open", "demo…", "demo…", null, "", null, "")
+            )
+        )
+    }
+    Column {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF2E2E2E)),
+            shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("DEMO DATA — preview only, not real users",
+                    color = Color(0xFFFFFFFF), fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f))
+                TextButton(onClick = onBack) { Text("Back", color = Color(0xFFFFFFFF)) }
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        AnalyticsDashboardContent(
+            summary = demo, searchQuery = "",
+            selectedSortOption = MovieSortOption.WATCH_TIME,
+            onSearchChange = {}, onSortChange = {}, onMovieClick = {}
+        )
     }
 }

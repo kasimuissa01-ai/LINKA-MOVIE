@@ -183,8 +183,8 @@ fun AppNavigation(
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = CinematicRed,
+                                    selectedIconColor = Color(0xFFFFFFFF),
+                                    selectedTextColor = Color(0xFFFFFFFF),
                                     indicatorColor = CinematicRed,
                                     unselectedIconColor = TextSecondary,
                                     unselectedTextColor = TextSecondary
@@ -388,12 +388,28 @@ fun AppNavigation(
                     }
 
                     if (effectiveMovie != null) {
+                        val nextRecommended = if (effectiveMovie.episodes.isEmpty()) {
+                            movieUiState.allMovies
+                                .filter { it.id != effectiveMovie.id && it.episodes.isEmpty() }
+                                .sortedWith(
+                                    compareByDescending<Movie> {
+                                        it.genres.intersect(effectiveMovie.genres.toSet()).size
+                                    }.thenByDescending { it.rating }
+                                )
+                                .firstOrNull()
+                        } else null
                         VideoPlayerScreen(
                             movie = effectiveMovie,
                             initialPositionMs = startPos,
                             episodeId = episodeId,
                             playerViewModel = playerViewModel,
-                            onBackClick = { navController.popBackStack() }
+                            onBackClick = { navController.popBackStack() },
+                            nextRecommendedMovie = nextRecommended,
+                            onPlayNextRecommended = { next ->
+                                navController.navigate(Screen.VideoPlayer.createRoute(next.id)) {
+                                    popUpTo(Screen.VideoPlayer.route) { inclusive = true }
+                                }
+                            }
                         )
                     }
                 }

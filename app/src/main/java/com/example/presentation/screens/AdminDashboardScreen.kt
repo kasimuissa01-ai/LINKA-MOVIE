@@ -149,7 +149,7 @@ fun AdminDashboardScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
 
@@ -182,7 +182,7 @@ fun AdminDashboardScreen(
                         if (isMainAdmin) {
                             Button(
                                 onClick = { showManageAdminsDialog = true },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A8A8A)),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 modifier = Modifier.testTag("admin_manage_admins_button")
@@ -190,13 +190,13 @@ fun AdminDashboardScreen(
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Admins",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -223,7 +223,7 @@ fun AdminDashboardScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Analytics",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -247,17 +247,17 @@ fun AdminDashboardScreen(
                         ) {
                             if (isRefreshingCatalog) {
                                 CircularProgressIndicator(
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp)
                                 )
                             } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color(0xFFFFFFFF), modifier = Modifier.size(16.dp))
                             }
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = if (isRefreshingCatalog) "Syncing..." else "Refresh",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -282,16 +282,16 @@ fun AdminDashboardScreen(
                         ) {
                             if (uploadState.isUploading) {
                                 CircularProgressIndicator(
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Syncing...", color = Color.White, fontSize = 12.sp)
+                                Text("Syncing...", color = Color(0xFFFFFFFF), fontSize = 12.sp)
                             } else {
-                                Icon(Icons.Default.Sync, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Sync, contentDescription = null, tint = Color(0xFFFFFFFF), modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync R2 URLs", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("Sync R2 URLs", color = Color(0xFFFFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -302,7 +302,7 @@ fun AdminDashboardScreen(
             FloatingActionButton(
                 onClick = onAddMovieClick,
                 containerColor = CinematicRed,
-                contentColor = Color.White,
+                contentColor = Color(0xFFFFFFFF),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .padding(16.dp)
@@ -337,9 +337,9 @@ fun AdminDashboardScreen(
             syncBannerMessage?.let { msg ->
                 item {
                     Surface(
-                        color = Color(0x224CAF50),
+                        color = Color(0x222E2E2E),
                         shape = RoundedCornerShape(8.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x664CAF50)),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x662E2E2E)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -348,13 +348,13 @@ fun AdminDashboardScreen(
                         ) {
                             Text(
                                 text = msg,
-                                color = Color(0xFF81C784),
+                                color = Color(0xFFC9C9C9),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = { syncBannerMessage = null }) {
-                                Text("OK", color = Color.White, fontSize = 12.sp)
+                                Text("OK", color = Color(0xFFFFFFFF), fontSize = 12.sp)
                             }
                         }
                     }
@@ -557,7 +557,7 @@ fun AdminDashboardScreen(
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Surface(
-                                        color = Color(0x33E50914),
+                                        color = Color(0x332E2E2E),
                                         shape = RoundedCornerShape(4.dp)
                                     ) {
                                         Text(
@@ -572,12 +572,12 @@ fun AdminDashboardScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         if (canManage) {
                                             Surface(
-                                                color = Color(0x3300C853),
+                                                color = Color(0x338A8A8A),
                                                 shape = RoundedCornerShape(4.dp)
                                             ) {
                                                 Text(
                                                     text = "Your Upload",
-                                                    color = Color(0xFF69F0AE),
+                                                    color = Color(0xFFC9C9C9),
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -590,7 +590,7 @@ fun AdminDashboardScreen(
                                             ) {
                                                 Text(
                                                     text = "Read-Only",
-                                                    color = Color(0xFFB0BEC5),
+                                                    color = Color(0xFFC9C9C9),
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -601,7 +601,7 @@ fun AdminDashboardScreen(
                                     if (movie.episodes.isNotEmpty()) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Surface(
-                                            color = Color(0x3300C853),
+                                            color = Color(0x338A8A8A),
                                             shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier.clickable {
                                                 managingMovieEpisodes = movie
@@ -609,7 +609,7 @@ fun AdminDashboardScreen(
                                         ) {
                                             Text(
                                                 text = "Series: ${movie.episodes.size} eps",
-                                                color = Color(0xFF69F0AE),
+                                                color = Color(0xFFC9C9C9),
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -619,12 +619,12 @@ fun AdminDashboardScreen(
                                     if (movie.isSwahiliTranslated) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Surface(
-                                            color = Color(0x33FFB300),
+                                            color = Color(0x33C9C9C9),
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
-                                                text = "Imetafsiriwa",
-                                                color = Color(0xFFFFB300),
+                                                text = "Translated",
+                                                color = Color(0xFFC9C9C9),
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -634,12 +634,12 @@ fun AdminDashboardScreen(
                                     if (movie.country.isNotBlank()) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Surface(
-                                            color = Color(0x332196F3),
+                                            color = Color(0x332E2E2E),
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
                                                 text = movie.country,
-                                                color = Color(0xFF64B5F6),
+                                                color = Color(0xFF8A8A8A),
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -678,7 +678,7 @@ fun AdminDashboardScreen(
                                         Icon(
                                             imageVector = Icons.Default.Star,
                                             contentDescription = if (movie.isTrending) "Remove from Trending" else "Add to Trending",
-                                            tint = if (movie.isTrending) AmberGold else Color(0xFF616161)
+                                            tint = if (movie.isTrending) AmberGold else Color(0xFF8A8A8A)
                                         )
                                     }
                                     IconButton(
@@ -690,7 +690,7 @@ fun AdminDashboardScreen(
                                         Icon(
                                             Icons.Default.VideoLibrary,
                                             contentDescription = "Manage Episodes",
-                                            tint = if (movie.episodes.isNotEmpty()) Color(0xFF69F0AE) else TextSecondary
+                                            tint = if (movie.episodes.isNotEmpty()) Color(0xFFC9C9C9) else TextSecondary
                                         )
                                     }
                                     IconButton(
@@ -828,13 +828,13 @@ fun ManageAdminsDialog(
 
                 statusFeedback?.let { msg ->
                     Surface(
-                        color = Color(0x3300C853),
+                        color = Color(0x338A8A8A),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = msg,
-                            color = Color(0xFF69F0AE),
+                            color = Color(0xFFC9C9C9),
                             fontSize = 11.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                         )
@@ -874,13 +874,13 @@ fun ManageAdminsDialog(
                             }
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8A8A8A)),
                     enabled = !isOperating && newAdminPhone.isNotBlank(),
                     modifier = Modifier.fillMaxWidth().testTag("grant_admin_rights_button")
                 ) {
                     if (isOperating) {
                         CircularProgressIndicator(
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(16.dp)
                         )
@@ -910,7 +910,7 @@ fun ManageAdminsDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(text = phone, color = Color.White, fontSize = 13.sp)
+                                Text(text = phone, color = Color(0xFFFFFFFF), fontSize = 13.sp)
                                 TextButton(
                                     onClick = {
                                         isOperating = true
@@ -940,7 +940,7 @@ fun ManageAdminsDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = SurfaceDark)
             ) {
-                Text("Close", color = Color.White)
+                Text("Close", color = Color(0xFFFFFFFF))
             }
         },
         containerColor = ObsidianBlack

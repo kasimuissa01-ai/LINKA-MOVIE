@@ -72,9 +72,9 @@ fun shimmerBrush(
 
     return Brush.linearGradient(
         colors = listOf(
-            Color(0xFF14141E),
-            Color(0xFF262638),
-            Color(0xFF14141E)
+            Color(0xFF0A0A0A),
+            Color(0xFF161616),
+            Color(0xFF0A0A0A)
         ),
         start = Offset(translateAnim - 450f, 0f),
         end = Offset(translateAnim, 350f)
@@ -427,7 +427,7 @@ fun MovieDetailSkeletonScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
                 }

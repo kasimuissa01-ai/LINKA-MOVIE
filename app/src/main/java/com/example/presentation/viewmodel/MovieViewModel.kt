@@ -16,6 +16,7 @@ data class MovieUiState(
     val featuredMovies: List<Movie> = emptyList(),
     val allMovies: List<Movie> = emptyList(),
     val trendingMovies: List<Movie> = emptyList(),
+    val peoplesChoiceMovies: List<Movie> = emptyList(),
     val popularMovies: List<Movie> = emptyList(),
     val swahiliMovies: List<Movie> = emptyList(),
     val untranslatedMovies: List<Movie> = emptyList(),
@@ -118,20 +119,36 @@ class MovieViewModel(
             }
         )
 
+        fun countryAliases(country: String): List<String> = when (country.trim().lowercase()) {
+            "korea", "korean", "south korea" -> listOf("Korea", "Korean", "South Korea", "Republic of Korea")
+            "usa", "us", "america", "american" -> listOf("USA", "US", "United States", "America", "American")
+            "uk", "british", "england" -> listOf("UK", "United Kingdom", "British", "England")
+            "india", "indian" -> listOf("India", "Indian")
+            "china", "chinese" -> listOf("China", "Chinese")
+            "tanzania", "tanzanian" -> listOf("Tanzania", "Tanzanian")
+            "nigeria", "nigerian" -> listOf("Nigeria", "Nigerian")
+            "japan", "japanese" -> listOf("Japan", "Japanese")
+            "turkey", "turkish", "türkiye" -> listOf("Turkey", "Turkish", "Türkiye")
+            else -> listOf(country.trim())
+        }
         val filteredForSearch = allMovies.filter { movie ->
-            val matchesQuery = query.isBlank() ||
-                    movie.title.contains(query, ignoreCase = true) ||
-                    movie.description.contains(query, ignoreCase = true) ||
-                    movie.genres.any { it.contains(query, ignoreCase = true) }
+            val q = query.trim()
+            val matchesQuery = q.isBlank() || movie.title.contains(q, ignoreCase = true)
             val matchesGenre = when {
                 genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) -> true
-                genre.equals("Zilizotafsiriwa", ignoreCase = true) -> movie.isSwahiliTranslated
-                genre.equals("Zisizotafsiriwa", ignoreCase = true) -> !movie.isSwahiliTranslated
+                genre.equals("Swahili Translated", ignoreCase = true) -> movie.isSwahiliTranslated
+                genre.equals("Not Translated", ignoreCase = true) -> !movie.isSwahiliTranslated
                 genre.equals("Trending", ignoreCase = true) -> movie.isTrending
+                genre.equals("People's Choice", ignoreCase = true) ->
+                    movie.id in com.example.domain.recommendation.RecommendationEngine
+                        .peoplesChoice(allMovies, limit = 20).map { it.id }.toSet()
                 else -> movie.genres.any { it.equals(genre, ignoreCase = true) || it.contains(genre, ignoreCase = true) }
             }
             val matchesCountry = country == null || country.equals("All", ignoreCase = true) ||
-                    movie.country.equals(country, ignoreCase = true)
+                    countryAliases(country).any { alias ->
+                        movie.country.trim().equals(alias, ignoreCase = true) ||
+                        movie.genres.any { it.trim().equals(alias, ignoreCase = true) }
+                    }
             val matchesYear = year == null || movie.releaseYear == year
             matchesQuery && matchesGenre && matchesCountry && matchesYear
         }
@@ -148,7 +165,7 @@ class MovieViewModel(
         // Dedicated Swahili Translated Movies
         val swahiliTranslated = allMovies.filter { it.isSwahiliTranslated }
 
-        // Dedicated Untranslated Movies ("Zisizotafsiriwa" / Original Audio)
+        // Dedicated Untranslated Movies ("Not Translated" / Original Audio)
         val untranslated = allMovies.filter { !it.isSwahiliTranslated }
 
         // Zombies Movies
@@ -195,6 +212,7 @@ class MovieViewModel(
             featuredMovies = featured.ifEmpty { allMovies.take(3) },
             allMovies = allMovies,
             trendingMovies = sortNewestFirst(trending),
+            peoplesChoiceMovies = com.example.domain.recommendation.RecommendationEngine.peoplesChoice(allMovies),
             popularMovies = sortNewestFirst(trending),
             swahiliMovies = sortNewestFirst(swahiliTranslated),
             untranslatedMovies = sortNewestFirst(untranslated),
@@ -210,7 +228,21 @@ class MovieViewModel(
             selectedCountry = country,
             selectedYear = year,
             searchQuery = query,
-            searchResults = sortNewestFirst(filteredForSearch),
+            searchResults = when {
+                query.isNotBlank() -> filteredForSearch.sortedWith(
+                    compareBy<Movie> { movie ->
+                        val title = movie.title.trim(); val q = query.trim()
+                        when {
+                            title.equals(q, ignoreCase = true) -> 0
+                            title.startsWith(q, ignoreCase = true) -> 1
+                            else -> 2
+                        }
+                    }.thenByDescending { it.uploadDate }.thenByDescending { it.rating }
+                )
+                genre.equals("People's Choice", ignoreCase = true) ->
+                    com.example.domain.recommendation.RecommendationEngine.peoplesChoice(filteredForSearch)
+                else -> sortNewestFirst(filteredForSearch)
+            },
             isLoading = false
         )
     }

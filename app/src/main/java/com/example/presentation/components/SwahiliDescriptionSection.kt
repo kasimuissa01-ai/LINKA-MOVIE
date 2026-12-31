@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
  * - Instagram-style "See translation" / "Tafsiri kwa Kiswahili" button.
  * - Smooth inline translation loading state ("Inatafsiri...").
  * - Instant toggle back to "See original" ("Onyesha ya asili").
- * - Status indicator "Imetafsiriwa kwa Kiswahili".
+ * - Status indicator "Translated in Swahili".
  */
 @Composable
 fun SwahiliDescriptionSection(
@@ -142,12 +142,12 @@ fun SwahiliDescriptionSection(
                     )
 
                     Surface(
-                        color = Color(0xFF1E293B),
+                        color = Color(0xFF161616),
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
                             text = "Kiswahili",
-                            color = Color(0xFF38BDF8),
+                            color = Color(0xFF8A8A8A),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.then(Modifier)
@@ -216,7 +216,7 @@ fun SwahiliDescriptionSection(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = translationError ?: "",
-                color = Color(0xFFF87171),
+                color = Color(0xFFC9C9C9),
                 fontSize = 11.sp
             )
         }

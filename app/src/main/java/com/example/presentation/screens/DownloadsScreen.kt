@@ -370,7 +370,7 @@ fun DownloadsScreen(
                                     onClick = onBrowseCatalog,
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = CinematicRed,
-                                        contentColor = Color.White
+                                        contentColor = Color(0xFFFFFFFF)
                                     ),
                                     shape = RoundedCornerShape(20.dp)
                                 ) {
@@ -472,7 +472,7 @@ fun DownloadsScreen(
                 )
                 Text(
                     text = "$formattedAvailable available",
-                    color = Color(0xFF4CAF50),
+                    color = Color(0xFF2E2E2E),
                     fontWeight = FontWeight.Medium,
                     fontSize = 12.sp
                 )
@@ -605,7 +605,7 @@ fun DownloadsScreen(
                                         ) {
                                             Text(
                                                 text = "S${sNumber}E${epNumber}",
-                                                color = Color.White,
+                                                color = Color(0xFFFFFFFF),
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -664,7 +664,7 @@ fun DownloadsScreen(
                                                     } else {
                                                         "Ready for Offline Play"
                                                     },
-                                                    color = Color(0xFF4CAF50),
+                                                    color = Color(0xFF2E2E2E),
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Medium
                                                 )
@@ -780,7 +780,7 @@ fun DownloadsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CinematicRed,
-                        contentColor = Color.White
+                        contentColor = Color(0xFFFFFFFF)
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.testTag("confirm_clear_all_downloads_button")
@@ -837,7 +837,7 @@ fun WatchHistoryCard(
                 Icon(
                     imageVector = if (item.episodeId != null) Icons.Default.Tv else Icons.Default.Movie,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = Color(0xFFFFFFFF),
                     modifier = Modifier.size(11.dp)
                 )
             }
@@ -852,7 +852,7 @@ fun WatchHistoryCard(
             ) {
                 Text(
                     text = item.formattedDuration,
-                    color = Color.White,
+                    color = Color(0xFFFFFFFF),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -981,7 +981,7 @@ fun DownloadedGroupCard(
                     Icon(
                         imageVector = if (group.isSeries) Icons.Default.Tv else Icons.Default.Movie,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = Color(0xFFFFFFFF),
                         modifier = Modifier.size(11.dp)
                     )
                 }
@@ -996,7 +996,7 @@ fun DownloadedGroupCard(
                 ) {
                     Text(
                         text = if (group.isSeries) "$readyCount/${group.items.size} ready" else (historyItem?.formattedDuration ?: "02:00:00"),
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -1093,7 +1093,7 @@ fun DownloadedGroupCard(
                                 } else {
                                     "Ready for Offline Play"
                                 },
-                                color = Color(0xFF4CAF50),
+                                color = Color(0xFF2E2E2E),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -1160,7 +1160,7 @@ fun DownloadedGroupCard(
                         allItemsComplete -> {
                             Text(
                                 text = if (watchedPercent > 0) "Ready for Offline Play • $watchedPercent% watched" else "Ready for Offline Play",
-                                color = Color(0xFF4CAF50),
+                                color = Color(0xFF2E2E2E),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )

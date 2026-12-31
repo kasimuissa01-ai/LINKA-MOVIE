@@ -2,20 +2,29 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val ObsidianBlack = Color(0xFF09090C)
-val SurfaceDark = Color(0xFF13131A)
-val SurfaceElevated = Color(0xFF1C1C24)
-val SurfaceHighlight = Color(0xFF262632)
+// LINKA dark + white premium palette (Rogers chose 2026-12-31) — replaces green/red.
+val LinkaBackground = Color(0xFF0A0A0A)
+val LinkaSurface = Color(0xFF161616)
+val LinkaPrimary = Color(0xFF2E2E2E)
+val LinkaMuted = Color(0xFF8A8A8A)
+val LinkaSoft = Color(0xFFC9C9C9)
+val LinkaCream = Color(0xFFFFFFFF)
 
-val CinematicRed = Color(0xFFE50914)
-val CinematicRedLight = Color(0xFFFF3D47)
-val CinematicRedDark = Color(0xFFB80710)
+// Legacy names kept, values remapped to the new palette.
+val ObsidianBlack = LinkaBackground
+val SurfaceDark = LinkaSurface
+val SurfaceElevated = Color(0xFF222222)
+val SurfaceHighlight = LinkaPrimary
 
-val AmberGold = Color(0xFFFFB800)
-val ElectricBlue = Color(0xFF00D2FF)
+val CinematicRed = LinkaPrimary
+val CinematicRedLight = LinkaMuted
+val CinematicRedDark = LinkaSurface
 
-val TextPrimary = Color(0xFFF6F6F8)
-val TextSecondary = Color(0xFFA0A0B2)
-val TextTertiary = Color(0xFF6B6B7E)
-val ScrimDark = Color(0xDD09090C)
-val DividerDark = Color(0x22FFFFFF)
+val AmberGold = LinkaSoft
+val ElectricBlue = LinkaMuted
+
+val TextPrimary = LinkaCream
+val TextSecondary = LinkaSoft
+val TextTertiary = LinkaMuted
+val ScrimDark = Color(0xDD0A0A0A)
+val DividerDark = Color(0x33FFFFFF)

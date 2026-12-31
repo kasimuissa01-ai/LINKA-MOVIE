@@ -43,6 +43,8 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
         private const val KEY_INSTALLATION_ID = "key_installation_id"
         private const val KEY_FIRST_OPEN_RECORDED = "key_first_open_recorded"
         private const val KEY_LAST_APP_OPENED_TIMESTAMP = "key_last_app_opened_ts"
+        private const val KEY_LAST_APP_VERSION = "key_last_app_version"
+        private const val KEY_APP_UPDATED_RECORDED_FOR_VERSION = "key_app_updated_recorded_for_version"
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
@@ -58,6 +60,11 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    // True if this installation already existed before this process started
+    // (read before the lazy installationId below can create one).
+    private val hadInstallationIdAtStart: Boolean =
+        !prefs.getString(KEY_INSTALLATION_ID, null).isNullOrBlank()
     private val dbHelper = AnalyticsQueueDbHelper(appContext)
 
     private val httpClient = OkHttpClient.Builder()
@@ -82,28 +89,95 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
     var currentAppSessionId: String = UUID.randomUUID().toString()
         private set
 
+    val appVersionName: String by lazy {
+        try {
+            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            "${info.versionName ?: "unknown"} (${info.versionCode})"
+        } catch (_: Exception) { "unknown" }
+    }
+
     private val isSyncing = AtomicBoolean(false)
     private var hasRecordedAppOpenedThisProcess = false
+
+    // Guards the once-per-process first_open / app_updated check, which can
+    // be reached from both init and onAppForegrounded().
+    private val lifecycleLock = Any()
+    private var lifecycleCheckedThisProcess = false
+
+    // Whether this launch is the first launch after an update, and from
+    // which version. Set by checkLifecycleEvents(); read by onAppForegrounded.
+    @Volatile private var launchedAsUpdate = false
+    @Volatile private var previousVersionAtLaunch: String = ""
 
     init {
         // Trigger initial queue flush in background
         scope.launch {
-            checkAndRecordFirstOpen()
+            checkLifecycleEvents()
             flushPendingEvents()
         }
     }
 
     /**
-     * Records the 'first_open' event on the very first time the app is launched.
+     * Once per process, records at most one of:
+     * - 'first_open' for a genuinely new installation, or
+     * - 'app_updated' when the stored app version differs from the current
+     *   one (including legacy installs that predate version tracking).
+     *
+     * Client-side dedupe: the flags are committed to SharedPreferences
+     * before the event is queued, so rotation, process death or relaunch
+     * cannot emit first_open / app_updated twice for the same install /
+     * version. A legacy install (installation id or first_open flag already
+     * present, but no stored version) is treated as an update, never as a
+     * new install, so it does not inflate new-install counts.
      */
-    private fun checkAndRecordFirstOpen() {
-        val firstOpenRecorded = prefs.getBoolean(KEY_FIRST_OPEN_RECORDED, false)
-        if (!firstOpenRecorded) {
-            prefs.edit().putBoolean(KEY_FIRST_OPEN_RECORDED, true).apply()
-            trackEvent(
-                eventName = "first_open",
-                properties = mapOf("install_id" to installationId)
-            )
+    private fun checkLifecycleEvents() {
+        val eventsToTrack = mutableListOf<Pair<String, Map<String, Any>>>()
+        synchronized(lifecycleLock) {
+            if (lifecycleCheckedThisProcess) return
+            lifecycleCheckedThisProcess = true
+
+            val currentVersion = appVersionName
+            val previousVersion = prefs.getString(KEY_LAST_APP_VERSION, null)
+            val firstOpenRecorded = prefs.getBoolean(KEY_FIRST_OPEN_RECORDED, false)
+            val isExistingInstall = hadInstallationIdAtStart || firstOpenRecorded
+            val updatedAlreadyRecordedFor =
+                prefs.getString(KEY_APP_UPDATED_RECORDED_FOR_VERSION, null)
+
+            val isUpdate = when {
+                previousVersion != null -> previousVersion != currentVersion
+                else -> isExistingInstall // legacy install, version unknown
+            }
+            launchedAsUpdate = isUpdate
+            previousVersionAtLaunch = previousVersion ?: ""
+
+            val editor = prefs.edit()
+                .putString(KEY_LAST_APP_VERSION, currentVersion)
+                // Suppress any future first_open for an install that already
+                // existed, even if the flag was never set by an older build.
+                .putBoolean(KEY_FIRST_OPEN_RECORDED, true)
+
+            when {
+                !isExistingInstall -> {
+                    // Genuinely new installation.
+                    eventsToTrack += "first_open" to mapOf(
+                        "install_id" to installationId,
+                        "is_update" to false
+                    )
+                }
+                isUpdate && updatedAlreadyRecordedFor != currentVersion -> {
+                    editor.putString(KEY_APP_UPDATED_RECORDED_FOR_VERSION, currentVersion)
+                    eventsToTrack += "app_updated" to mapOf(
+                        "is_update" to true,
+                        "previous_version" to (previousVersion ?: ""),
+                        "new_version" to currentVersion
+                    )
+                }
+            }
+            // Commit (not apply) so the dedupe flags survive an immediate kill.
+            editor.commit()
+        }
+        eventsToTrack.forEach { (eventName, properties) ->
+            trackEvent(eventName = eventName, properties = properties)
         }
     }
 
@@ -112,6 +186,9 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
      * Guards against duplicate events caused by activity rotation or recreation.
      */
     fun onAppForegrounded() {
+        // Run the first_open / app_updated check even if app_opened below is
+        // suppressed by the 30s guard, so an update is never missed.
+        checkLifecycleEvents()
         if (!hasRecordedAppOpenedThisProcess) {
             hasRecordedAppOpenedThisProcess = true
             currentAppSessionId = UUID.randomUUID().toString()
@@ -123,11 +200,18 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
                 prefs.edit().putLong(KEY_LAST_APP_OPENED_TIMESTAMP, now).apply()
                 trackEvent(
                     eventName = "app_opened",
-                    properties = mapOf("session_id" to currentAppSessionId)
+                    properties = mapOf(
+                        "session_id" to currentAppSessionId,
+                        "is_update" to launchedAsUpdate,
+                        "previous_version" to previousVersionAtLaunch
+                    )
                 )
                 trackEvent(
                     eventName = "session_started",
-                    properties = mapOf("session_id" to currentAppSessionId)
+                    properties = mapOf(
+                        "session_id" to currentAppSessionId,
+                        "is_update" to launchedAsUpdate
+                    )
                 )
             }
         }
@@ -155,13 +239,15 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
         customSessionId: String? = null
     ) {
         val sid = customSessionId ?: currentAppSessionId
+        // Every event carries app_version; caller properties cannot override it.
+        val enrichedProperties = properties + mapOf("app_version" to appVersionName)
         val event = AnalyticsEvent(
             eventName = eventName,
             installationId = installationId,
             sessionId = sid,
             movieId = movieId,
             playbackPositionSeconds = playbackPositionSeconds,
-            properties = properties
+            properties = enrichedProperties
         )
 
         scope.launch {

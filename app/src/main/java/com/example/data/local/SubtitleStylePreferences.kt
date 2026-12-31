@@ -30,13 +30,13 @@ enum class SubtitleColorPreset(
         key = "amber",
         label = "Amber",
         androidColor = android.graphics.Color.rgb(255, 179, 0),
-        composeColor = Color(0xFFFFB300)
+        composeColor = Color(0xFFC9C9C9)
     ),
     GREEN(
         key = "green",
         label = "Green",
         androidColor = android.graphics.Color.rgb(29, 185, 84),
-        composeColor = Color(0xFF1DB954)
+        composeColor = Color(0xFF8A8A8A)
     );
 
     companion object {

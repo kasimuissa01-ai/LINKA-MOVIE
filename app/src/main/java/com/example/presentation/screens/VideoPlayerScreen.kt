@@ -5,6 +5,8 @@
 package com.example.presentation.screens
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.os.Build
@@ -51,6 +53,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Pause
@@ -158,6 +164,12 @@ fun VideoPlayerScreen(
     episodeId: String? = null,
     playerViewModel: PlayerViewModel,
     onBackClick: () -> Unit,
+    // Next recommended movie for non-series titles. The fullscreen route
+    // currently passes neither value (AppNavigation has the catalog), so
+    // the Next button then only appears for series; wiring these two
+    // arguments at the call site enables it for movies with no other change.
+    nextRecommendedMovie: Movie? = null,
+    onPlayNextRecommended: ((Movie) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -184,6 +196,90 @@ fun VideoPlayerScreen(
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showEpisodeModal by remember { mutableStateOf(false) }
+
+    // Screen lock: hides all controls and swallows gestures (movie keeps
+    // playing). A tap while locked briefly shows only the unlock button.
+    var isLocked by remember(movie.id) { mutableStateOf(false) }
+    var showUnlockIcon by remember(movie.id) { mutableStateOf(false) }
+    var unlockIconTick by remember(movie.id) { mutableStateOf(0) }
+    LaunchedEffect(showUnlockIcon, unlockIconTick) {
+        if (showUnlockIcon) {
+            delay(1800)
+            showUnlockIcon = false
+        }
+    }
+    val revealUnlockIcon: () -> Unit = {
+        showUnlockIcon = true
+        unlockIconTick++
+    }
+
+    // Next: next episode for series, else next recommended movie if wired.
+    val nextEpisode = remember(movie, activeEpisodeId) {
+        if (movie.episodes.isNotEmpty()) {
+            EpisodePlaybackUtils.resolveNextEpisode(movie, activeEpisodeId)
+        } else null
+    }
+    val hasNext = nextEpisode != null ||
+        (nextRecommendedMovie != null && onPlayNextRecommended != null)
+    val nextLabel = nextEpisode?.let {
+        "S${it.seasonNumber}E${it.episodeNumber} ${it.title}"
+    } ?: nextRecommendedMovie?.title.orEmpty()
+    var showNextConfirm by remember(movie.id) { mutableStateOf(false) }
+    val playNextNow: () -> Unit = {
+        showNextConfirm = false
+        val ep = nextEpisode
+        if (ep != null) {
+            activeEpisodeId = ep.id
+            playerViewModel.initializePlayer(context, movie, 0L, ep.id, skipResumePrompt = true)
+            playerViewModel.showControls()
+        } else if (nextRecommendedMovie != null) {
+            onPlayNextRecommended?.invoke(nextRecommendedMovie)
+        }
+    }
+    val requestNext: () -> Unit = {
+        val dur = uiState.durationMs
+        val fraction = if (dur > 0L) {
+            uiState.currentPositionMs.toFloat() / dur.toFloat()
+        } else 0f
+        // Confirm only when clearly mid-movie; near start/end switch directly.
+        if (fraction > 0.10f && fraction < 0.90f) {
+            showNextConfirm = true
+        } else {
+            playNextNow()
+        }
+    }
+
+    // Picture-in-picture (manifest already declares supportsPictureInPicture).
+    val isInPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        activity?.isInPictureInPictureMode == true
+    val enterPip: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                playerViewModel.hideControls()
+                activity?.enterPictureInPictureMode(pipParams(autoEnter = false))
+            } catch (_: Exception) { }
+        }
+    }
+    // Auto-enter PiP when leaving the app while playing (Android 12+);
+    // cleared on dispose so other screens never auto-enter.
+    LaunchedEffect(uiState.isPlaying) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                activity?.setPictureInPictureParams(
+                    pipParams(autoEnter = uiState.isPlaying)
+                )
+            } catch (_: Exception) { }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    activity?.setPictureInPictureParams(pipParams(autoEnter = false))
+                } catch (_: Exception) { }
+            }
+        }
+    }
 
     val episodeVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -283,9 +379,13 @@ fun VideoPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    wasPlayingBeforeStop = playerViewModel.exoPlayer?.isPlaying == true || playerViewModel.exoPlayer?.playWhenReady == true
-                    playerViewModel.pause()
-                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        activity?.isInPictureInPictureMode == true
+                    if (!inPip) {
+                        wasPlayingBeforeStop = playerViewModel.exoPlayer?.isPlaying == true || playerViewModel.exoPlayer?.playWhenReady == true
+                        playerViewModel.pause()
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
                 }
                 Lifecycle.Event.ON_START,
                 Lifecycle.Event.ON_RESUME -> {
@@ -309,6 +409,7 @@ fun VideoPlayerScreen(
     // If controls are hidden, exit player and return to portrait screen.
     BackHandler {
         when {
+            isLocked -> revealUnlockIcon()
             uiState.showSubtitleCustomizer -> playerViewModel.closeSubtitleCustomizer()
             uiState.controlsVisible -> playerViewModel.hideControls()
             else -> {
@@ -352,8 +453,9 @@ fun VideoPlayerScreen(
         // 2. Custom Media3 Gesture Overlay (Double-tap +/-10s seek, brightness & volume gestures with animated HUDs)
         Media3GestureOverlay(
             player = playerViewModel.exoPlayer,
+            locked = isLocked,
             onSingleTap = {
-                playerViewModel.toggleControls()
+                if (isLocked) revealUnlockIcon() else playerViewModel.toggleControls()
             },
             onSeekRelative = { seconds, isForward ->
                 playerViewModel.seekRelative(if (isForward) seconds else -seconds, isForward)
@@ -427,7 +529,7 @@ fun VideoPlayerScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = if (isConnectionIssue) "Connection Problem" else "Playback Notice",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
@@ -448,7 +550,7 @@ fun VideoPlayerScreen(
                             val guideMsg = uiState.streamDiagnostic?.actionGuide ?: "Please check your internet or tap Retry."
                             Text(
                                 text = primaryMsg,
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -484,7 +586,7 @@ fun VideoPlayerScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "Select Video File",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -503,7 +605,7 @@ fun VideoPlayerScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "Retry",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -519,7 +621,7 @@ fun VideoPlayerScreen(
                         ) {
                             Text(
                                 text = "Back to Details",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -531,7 +633,7 @@ fun VideoPlayerScreen(
 
         // 6b. Non-blocking "Resumed from MM:SS" indicator pill
         AnimatedVisibility(
-            visible = uiState.resumedFromLabel != null && !uiState.showResumePrompt && uiState.errorMessage == null,
+            visible = uiState.resumedFromLabel != null && !uiState.showResumePrompt && uiState.errorMessage == null && !isLocked && !isInPip,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(250)),
             modifier = Modifier
@@ -541,7 +643,7 @@ fun VideoPlayerScreen(
             Surface(
                 color = Color(0xDD14141C),
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.16f)),
                 modifier = Modifier.testTag("player_resumed_banner")
             ) {
                 Row(
@@ -557,7 +659,7 @@ fun VideoPlayerScreen(
                     )
                     Text(
                         text = uiState.resumedFromLabel.orEmpty(),
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -577,7 +679,7 @@ fun VideoPlayerScreen(
 
         // 6b-2. Sleek non-blocking auto-advance confirmation pill ("Playing S1E2 • Episode Title • Offline")
         AnimatedVisibility(
-            visible = uiState.autoAdvancedBanner != null && !uiState.showResumePrompt && uiState.errorMessage == null && uiState.offlineNextMissingEpisode == null,
+            visible = uiState.autoAdvancedBanner != null && !uiState.showResumePrompt && uiState.errorMessage == null && uiState.offlineNextMissingEpisode == null && !isLocked && !isInPip,
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(300)),
             modifier = Modifier
@@ -585,9 +687,9 @@ fun VideoPlayerScreen(
                 .padding(top = 66.dp)
         ) {
             Surface(
-                color = Color(0xE6141820),
+                color = Color(0xE60A0A0A),
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.55f)),
                 modifier = Modifier.testTag("player_auto_advance_banner")
             ) {
                 Row(
@@ -598,12 +700,12 @@ fun VideoPlayerScreen(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        tint = Color(0xFF4CAF50),
+                        tint = Color(0xFF2E2E2E),
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = uiState.autoAdvancedBanner.orEmpty(),
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -615,7 +717,7 @@ fun VideoPlayerScreen(
 
         // 6b-3. Non-blocking end-of-episode notice when next episode is NOT downloaded offline
         val missingOfflineEp = uiState.offlineNextMissingEpisode
-        if (missingOfflineEp != null && !uiState.showResumePrompt && uiState.errorMessage == null) {
+        if (missingOfflineEp != null && !uiState.showResumePrompt && uiState.errorMessage == null && !isLocked && !isInPip) {
             val hasInternet = remember(missingOfflineEp.id) {
                 isVideoPlayerNetworkAvailable(context)
             }
@@ -641,14 +743,14 @@ fun VideoPlayerScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.White
+                        tint = Color(0xFFFFFFFF)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SurfaceDark,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.16f)),
                     modifier = Modifier
                         .widthIn(max = 420.dp)
                         .padding(horizontal = 24.dp)
@@ -695,7 +797,7 @@ fun VideoPlayerScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = EpisodePlaybackUtils.formatOfflineMissingMessage(missingOfflineEp),
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.fillMaxWidth()
@@ -742,7 +844,7 @@ fun VideoPlayerScreen(
                             if (hasInternet) {
                                 Button(
                                     onClick = { playerViewModel.playNextEpisodeOnline(context) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color(0xFFFFFFFF)),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp),
                                     modifier = Modifier
@@ -762,7 +864,7 @@ fun VideoPlayerScreen(
         }
 
         // 6c. Resume Playback Prompt Overlay (when reopening a movie/episode with saved progress)
-        if (uiState.showResumePrompt && uiState.pendingResumePositionMs > 0L && uiState.errorMessage == null) {
+        if (uiState.showResumePrompt && uiState.pendingResumePositionMs > 0L && uiState.errorMessage == null && !isLocked && !isInPip) {
             val savedLabel = remember(uiState.pendingResumePositionMs) {
                 com.example.data.local.WatchHistoryManager.formatTimestamp(uiState.pendingResumePositionMs)
             }
@@ -775,7 +877,7 @@ fun VideoPlayerScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SurfaceDark,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.14f)),
                     modifier = Modifier
                         .widthIn(max = 380.dp)
                         .padding(horizontal = 24.dp)
@@ -814,7 +916,7 @@ fun VideoPlayerScreen(
                             }
                             Button(
                                 onClick = { playerViewModel.confirmResumePlayback() },
-                                colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color(0xFFFFFFFF)),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1.2f)
@@ -834,6 +936,8 @@ fun VideoPlayerScreen(
         // 7. Minimal Netflix-Style Controls Overlay
         AnimatedVisibility(
             visible = uiState.controlsVisible &&
+                !isLocked &&
+                !isInPip &&
                 !uiState.showSubtitleCustomizer &&
                 uiState.errorMessage == null &&
                 !uiState.showResumePrompt &&
@@ -857,6 +961,32 @@ fun VideoPlayerScreen(
                         )
                     )
             ) {
+                // Lock button: left side, shown briefly with the controls.
+                IconButton(
+                    onClick = {
+                        isLocked = true
+                        showSubtitleSheet = false
+                        showSpeedDialog = false
+                        showEpisodeModal = false
+                        playerViewModel.hideControls()
+                        revealUnlockIcon()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 20.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("player_lock_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = "Lock screen",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
                 // TOP BAR: ← Back button + Movie Title & Metadata + Subtitles
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -882,7 +1012,7 @@ fun VideoPlayerScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = Color.White,
+                                tint = Color(0xFFFFFFFF),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
@@ -897,7 +1027,7 @@ fun VideoPlayerScreen(
                             }
                             Text(
                                 text = displayTitle,
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -909,19 +1039,19 @@ fun VideoPlayerScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = metaText,
-                                    color = Color.White.copy(alpha = 0.7f),
+                                    color = Color(0xFFFFFFFF).copy(alpha = 0.7f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Normal
                                 )
                                 if (uiState.isOfflinePlayback) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Surface(
-                                        color = Color(0x334CAF50),
+                                        color = Color(0x332E2E2E),
                                         shape = RoundedCornerShape(4.dp)
                                     ) {
                                         Text(
                                             text = "OFFLINE",
-                                            color = Color(0xFF4CAF50),
+                                            color = Color(0xFF2E2E2E),
                                             fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -936,7 +1066,7 @@ fun VideoPlayerScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (movie.episodes.isNotEmpty()) {
                             Surface(
-                                color = Color.White.copy(alpha = 0.2f),
+                                color = Color(0xFFFFFFFF).copy(alpha = 0.2f),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .clickable {
@@ -952,13 +1082,13 @@ fun VideoPlayerScreen(
                                     Icon(
                                         imageVector = Icons.Default.VideoLibrary,
                                         contentDescription = "Episodes",
-                                        tint = Color.White,
+                                        tint = Color(0xFFFFFFFF),
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Episodes (${movie.episodes.size})",
-                                        color = Color.White,
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -979,7 +1109,7 @@ fun VideoPlayerScreen(
                             Icon(
                                 imageVector = Icons.Default.ClosedCaption,
                                 contentDescription = "Audio and Subtitles",
-                                tint = if (uiState.selectedSubtitle != "Off") CinematicRed else Color.White,
+                                tint = if (uiState.selectedSubtitle != "Off") CinematicRed else Color(0xFFFFFFFF),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -997,7 +1127,7 @@ fun VideoPlayerScreen(
                                 Icon(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = "Subtitle Settings",
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }
@@ -1022,14 +1152,14 @@ fun VideoPlayerScreen(
                         Icon(
                             imageVector = Icons.Default.Replay10,
                             contentDescription = "Rewind 10s",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(38.dp)
                         )
                     }
 
                     // Large Center Play / Pause
                     Surface(
-                        color = Color.White.copy(alpha = 0.2f),
+                        color = Color(0xFFFFFFFF).copy(alpha = 0.2f),
                         shape = CircleShape,
                         modifier = Modifier
                             .size(72.dp)
@@ -1040,7 +1170,7 @@ fun VideoPlayerScreen(
                             Icon(
                                 imageVector = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (uiState.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
+                                tint = Color(0xFFFFFFFF),
                                 modifier = Modifier.size(44.dp)
                             )
                         }
@@ -1057,7 +1187,7 @@ fun VideoPlayerScreen(
                         Icon(
                             imageVector = Icons.Default.Forward10,
                             contentDescription = "Forward 10s",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(38.dp)
                         )
                     }
@@ -1082,7 +1212,7 @@ fun VideoPlayerScreen(
                         colors = SliderDefaults.colors(
                             thumbColor = CinematicRed,
                             activeTrackColor = CinematicRed,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                            inactiveTrackColor = Color(0xFFFFFFFF).copy(alpha = 0.25f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1101,16 +1231,79 @@ fun VideoPlayerScreen(
                         // Current time & Total Duration
                         Text(
                             text = "${formatTime(current)} / ${formatTime(duration)}",
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = Color(0xFFFFFFFF).copy(alpha = 0.9f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
 
-                        // Clean controls on bottom-right: Speed and Aspect Ratio
+                        // Clean controls on bottom-right: Next, PiP, Speed and Aspect Ratio
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (hasNext) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            requestNext()
+                                            playerViewModel.restartControlsHideTimer()
+                                        }
+                                        .testTag("player_next_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SkipNext,
+                                            contentDescription = "Play next",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Next",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .clickable { enterPip() }
+                                        .testTag("player_pip_button")
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PictureInPictureAlt,
+                                            contentDescription = "Picture in picture",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "PiP",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
+
                             // Speed button
                             Surface(
-                                color = Color.White.copy(alpha = 0.15f),
+                                color = Color(0xFFFFFFFF).copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .clickable {
@@ -1121,7 +1314,7 @@ fun VideoPlayerScreen(
                             ) {
                                 Text(
                                     text = "${uiState.playbackSpeed}x",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1132,7 +1325,7 @@ fun VideoPlayerScreen(
 
                             // Aspect Ratio / Fit button
                             Surface(
-                                color = Color.White.copy(alpha = 0.15f),
+                                color = Color(0xFFFFFFFF).copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .clickable {
@@ -1143,7 +1336,7 @@ fun VideoPlayerScreen(
                             ) {
                                 Text(
                                     text = uiState.resizeMode.label,
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
@@ -1154,7 +1347,7 @@ fun VideoPlayerScreen(
 
                             // Rotate Screen Toggle Button (toggles 180° in landscape, or sensor)
                             Surface(
-                                color = Color.White.copy(alpha = 0.15f),
+                                color = Color(0xFFFFFFFF).copy(alpha = 0.15f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .clickable {
@@ -1178,13 +1371,13 @@ fun VideoPlayerScreen(
                                     Icon(
                                         imageVector = Icons.Default.ScreenRotation,
                                         contentDescription = "Rotate Screen",
-                                        tint = Color.White,
+                                        tint = Color(0xFFFFFFFF),
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "Rotate",
-                                        color = Color.White,
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -1196,9 +1389,39 @@ fun VideoPlayerScreen(
             }
         }
 
+        // Unlock button: the only control while locked, shown briefly on tap.
+        AnimatedVisibility(
+            visible = isLocked && showUnlockIcon && !isInPip,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(250)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 20.dp)
+        ) {
+            IconButton(
+                onClick = {
+                    isLocked = false
+                    showUnlockIcon = false
+                    playerViewModel.showControls()
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .testTag("player_unlock_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.LockOpen,
+                    contentDescription = "Unlock screen",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+
         // 8. Live Subtitle Style Customizer Side Drawer + Left Preview
         SubtitleCustomizerOverlay(
-            visible = uiState.showSubtitleCustomizer &&
+            visible = !isLocked && !isInPip && uiState.showSubtitleCustomizer &&
                 uiState.availableSubtitles.size > 1 &&
                 uiState.errorMessage == null &&
                 !uiState.showResumePrompt,
@@ -1210,6 +1433,46 @@ fun VideoPlayerScreen(
             onBackgroundChanged = { playerViewModel.toggleSubtitleBackground(it) },
             onReset = { playerViewModel.resetSubtitleStyle() },
             onDismiss = { playerViewModel.closeSubtitleCustomizer() }
+        )
+    }
+
+    // Confirm before switching away mid-movie (>10% and <90% watched).
+    if (showNextConfirm && hasNext) {
+        AlertDialog(
+            onDismissRequest = { showNextConfirm = false },
+            title = {
+                Text(
+                    text = "Play next?",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "You are still watching this. Play $nextLabel now?",
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { playNextNow() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
+                    modifier = Modifier.testTag("player_next_confirm_button")
+                ) {
+                    Text(text = "Play next", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNextConfirm = false }) {
+                    Text(text = "Keep watching", color = Color.White)
+                }
+            },
+            containerColor = Color(0xFF141414)
         )
     }
 
@@ -1414,6 +1677,15 @@ fun VideoPlayerScreen(
             containerColor = SurfaceElevated
         )
     }
+}
+
+private fun pipParams(autoEnter: Boolean): PictureInPictureParams {
+    val builder = PictureInPictureParams.Builder()
+        .setAspectRatio(Rational(16, 9))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        builder.setAutoEnterEnabled(autoEnter)
+    }
+    return builder.build()
 }
 
 private fun formatTime(millis: Long): String {

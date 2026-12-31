@@ -235,7 +235,7 @@ fun AdminSubtitleSection(
             width = 1.dp,
             color = when {
                 errorMessage != null -> CinematicRed.copy(alpha = 0.6f)
-                hasAttachedSub -> Color(0xFF00C853).copy(alpha = 0.45f)
+                hasAttachedSub -> Color(0xFF8A8A8A).copy(alpha = 0.45f)
                 else -> Color(0x28FFFFFF)
             }
         ),
@@ -257,7 +257,7 @@ fun AdminSubtitleSection(
                     Icon(
                         imageVector = Icons.Default.ClosedCaption,
                         contentDescription = null,
-                        tint = if (hasAttachedSub) Color(0xFF69F0AE) else AmberGold,
+                        tint = if (hasAttachedSub) Color(0xFFC9C9C9) else AmberGold,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -282,12 +282,12 @@ fun AdminSubtitleSection(
 
                 if (hasAttachedSub) {
                     Surface(
-                        color = Color(0xFF1B3D2B),
+                        color = Color(0xFF161616),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = "EN READY",
-                            color = Color(0xFF69F0AE),
+                            color = Color(0xFFC9C9C9),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -379,7 +379,7 @@ fun AdminSubtitleSection(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = Color(0xFF69F0AE),
+                                    tint = Color(0xFFC9C9C9),
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -398,7 +398,7 @@ fun AdminSubtitleSection(
                                         } else {
                                             "Synced on Cloudflare R2 • English CC"
                                         },
-                                        color = Color(0xFF69F0AE),
+                                        color = Color(0xFFC9C9C9),
                                         fontSize = 10.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

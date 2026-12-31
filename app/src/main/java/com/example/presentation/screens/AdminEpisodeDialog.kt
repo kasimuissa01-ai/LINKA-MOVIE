@@ -340,7 +340,7 @@ fun AdminEpisodeEditDialog(
                                 Column {
                                     Text(
                                         text = selectedVideoFileName ?: "Episode Video",
-                                        color = Color.White,
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
@@ -668,7 +668,7 @@ fun AdminManageEpisodesModal(
                             ) {
                                 Text(
                                     text = "Season $s",
-                                    color = if (isSelected) Color.White else TextSecondary,
+                                    color = if (isSelected) Color(0xFFFFFFFF) else TextSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -749,7 +749,7 @@ fun AdminManageEpisodesModal(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Surface(
-                                        color = Color(0x33E50914),
+                                        color = Color(0x332E2E2E),
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
@@ -779,7 +779,7 @@ fun AdminManageEpisodesModal(
                                             )
                                             val hasEpSub = ep.subtitleKey.isNotBlank() || ep.subtitleUrl.isNotBlank()
                                             Surface(
-                                                color = if (hasEpSub) Color(0xFF1B3D2B) else Color(0x33F59E0B),
+                                                color = if (hasEpSub) Color(0xFF161616) else Color(0x338A8A8A),
                                                 shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier
                                                     .clickable { episodeToEdit = ep }
@@ -787,7 +787,7 @@ fun AdminManageEpisodesModal(
                                             ) {
                                                 Text(
                                                     text = if (hasEpSub) "EN SUB" else "+ SUB",
-                                                    color = if (hasEpSub) Color(0xFF69F0AE) else Color(0xFFFBBF24),
+                                                    color = if (hasEpSub) Color(0xFFC9C9C9) else Color(0xFFC9C9C9),
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

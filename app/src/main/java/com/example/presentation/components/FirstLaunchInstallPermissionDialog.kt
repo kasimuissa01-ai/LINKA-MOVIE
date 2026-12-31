@@ -116,7 +116,7 @@ fun FirstLaunchInstallPermissionDialog() {
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("btn_grant_update_permission")
             ) {
-                Text("Grant Permission", fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Grant Permission", fontWeight = FontWeight.Bold, color = Color(0xFFFFFFFF))
             }
         },
         dismissButton = {

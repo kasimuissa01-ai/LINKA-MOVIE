@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,7 +67,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.local.GenrePreferenceManager
+import com.example.data.local.WatchHistoryItem
+import com.example.data.local.WatchHistoryManager
 import com.example.domain.model.Movie
+import com.example.domain.recommendation.RecommendationEngine
+import com.example.domain.recommendation.WatchSignal
 import com.example.presentation.components.HomeScreenSkeleton
 import com.example.presentation.components.MoviePosterCard
 import com.example.presentation.viewmodel.DownloadViewModel
@@ -106,6 +112,53 @@ fun HomeScreen(
     val state by movieViewModel.uiState.collectAsState()
     val updateInfo by updateViewModel?.updateInfo?.collectAsState() ?: remember { mutableStateOf(null) }
     val context = LocalContext.current
+
+    // For You signals: existing local watch history + downloads + cold-start picks.
+    val watchHistoryManager = remember { WatchHistoryManager.getInstance(context) }
+    val userSession by downloadViewModel.userSession.collectAsState()
+    // History is stored per user; load it for the current user so Continue
+    // Watching / For You are populated on a fresh launch, not only after
+    // visiting Detail/Downloads first.
+    LaunchedEffect(userSession.uid) {
+        if (userSession.uid.isNotBlank()) watchHistoryManager.setUser(userSession.uid)
+    }
+    val watchHistory by watchHistoryManager.historyFlow.collectAsState()
+
+    // Continue Watching: in-progress titles only (started, not finished),
+    // most recent first, one card per movie, only titles still in catalog.
+    val continueWatching = remember(watchHistory, state.allMovies) {
+        val moviesById = state.allMovies.associateBy { it.id }
+        watchHistory
+            .filter { item ->
+                item.lastPositionMs >= WatchHistoryManager.MIN_RESUME_POSITION_MS &&
+                    item.durationMs > 0L &&
+                    item.lastPositionMs.toFloat() / item.durationMs.toFloat() < 0.90f
+            }
+            .distinctBy { it.movieId }
+            .mapNotNull { item -> moviesById[item.movieId]?.let { movie -> item to movie } }
+            .take(10)
+    }
+    val downloads by downloadViewModel.downloads.collectAsState()
+    val genrePreferenceManager = remember { GenrePreferenceManager.getInstance(context) }
+    val pickedGenres by genrePreferenceManager.pickedGenres.collectAsState()
+    val forYouMovies = remember(state.allMovies, watchHistory, downloads, pickedGenres) {
+        RecommendationEngine.forYou(
+            movies = state.allMovies,
+            history = watchHistory.map { item ->
+                WatchSignal(
+                    movieId = item.movieId,
+                    progress = if (item.durationMs > 0L)
+                        (item.lastPositionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
+                    else 0f,
+                    watchedMs = item.lastPositionMs,
+                    timestamp = item.timestamp
+                )
+            },
+            downloadedMovieIds = downloads.map { it.movieId }.toSet(),
+            pickedGenres = pickedGenres,
+            limit = 20
+        )
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -233,7 +286,7 @@ fun HomeScreen(
                                     .background(CinematicRed),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = Color(0xFFFFFFFF), modifier = Modifier.size(20.dp))
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
@@ -253,7 +306,7 @@ fun HomeScreen(
 
                         Button(
                             onClick = { updateViewModel?.openUpdateDialog() },
-                            colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                            colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color(0xFFFFFFFF)),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.height(34.dp)
                         ) {
@@ -264,11 +317,23 @@ fun HomeScreen(
             }
         }
 
+        // Continue Watching (in-progress only; tap opens detail, which
+        // offers resume at the saved position).
+        if (continueWatching.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(18.dp))
+                ContinueWatchingRow(
+                    items = continueWatching,
+                    onMovieClick = onMovieClick
+                )
+            }
+        }
+
         item { Spacer(modifier = Modifier.height(14.dp)) }
 
-        // Category Filter Tabs (Trending first, then Zilizotafsiriwa)
+        // Category Filter Tabs (Trending first, then Swahili Translated)
         item {
-            val categories = listOf("All", "Trending", "Zilizotafsiriwa", "Zisizotafsiriwa", "Romance", "Zombies", "Action", "Horror", "Comedy", "Sci-Fi", "Animation")
+            val categories = listOf("All", "People's Choice", "Trending", "Swahili Translated", "Not Translated", "Romance", "Zombies", "Action", "Horror", "Comedy", "Sci-Fi", "Animation")
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -285,16 +350,8 @@ fun HomeScreen(
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = SurfaceDark,
                             labelColor = TextSecondary,
-                            selectedContainerColor = when (cat) {
-                                "Zilizotafsiriwa" -> AmberGold
-                                "Zisizotafsiriwa" -> ElectricBlue
-                                else -> CinematicRed
-                            },
-                            selectedLabelColor = when (cat) {
-                                "Zilizotafsiriwa" -> Color.Black
-                                "Zisizotafsiriwa" -> Color.Black
-                                else -> Color.White
-                            }
+                            selectedContainerColor = Color(0xFFFFFFFF),
+                            selectedLabelColor = Color(0xFF0A0A0A)
                         ),
                         shape = CircleShape
                     )
@@ -334,8 +391,8 @@ fun HomeScreen(
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = SurfaceDark,
                             labelColor = TextSecondary,
-                            selectedContainerColor = Color(0xFF2196F3),
-                            selectedLabelColor = Color.White
+                            selectedContainerColor = Color(0xFFFFFFFF),
+                            selectedLabelColor = Color(0xFF0A0A0A)
                         ),
                         shape = CircleShape
                     )
@@ -352,6 +409,9 @@ fun HomeScreen(
                 if (state.selectedGenre != null) append(" • ${state.selectedGenre}")
                 if (state.selectedCountry != null) append(" • ${state.selectedCountry}")
             }
+            if (state.searchResults.isEmpty()) {
+                item { Text("No movies in this category yet", color = TextSecondary, modifier = Modifier.padding(horizontal = 16.dp)) }
+            }
             renderChunkedMovieShelves(
                 primaryTitle = activeTitle,
                 categoryKey = state.selectedGenre ?: "Filtered",
@@ -360,6 +420,49 @@ fun HomeScreen(
                 onCategoryClick = onCategoryClick
             )
         }
+
+        if (state.selectedGenre == null && state.selectedCountry == null) {
+        // Cold start: let a new user pick favourite types once.
+        if (watchHistory.isEmpty()) {
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(
+                        text = "What kind of movies do you like?",
+                        color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(GenrePreferenceManager.PICKABLE_GENRES) { genre ->
+                            FilterChip(
+                                selected = genre in pickedGenres,
+                                onClick = { genrePreferenceManager.toggleGenre(genre) },
+                                label = { Text(genre, fontSize = 12.sp) },
+                                shape = CircleShape
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(18.dp))
+            }
+        }
+
+        // 0. For You shelf first: arranged by what this user actually watches.
+        renderChunkedMovieShelves(
+            primaryTitle = "For You",
+            categoryKey = "ForYou",
+            movies = forYouMovies,
+            onMovieClick = onMovieClick,
+            onCategoryClick = null
+        )
+
+        // People's Choice: highest rated + trending + featured across catalog.
+        renderChunkedMovieShelves(
+            primaryTitle = "People's Choice",
+            categoryKey = "People's Choice",
+            movies = state.peoplesChoiceMovies,
+            onMovieClick = onMovieClick,
+            onCategoryClick = onCategoryClick
+        )
 
         // 1. Trending Categories Shelf First (Newest trending at the top)
         renderChunkedMovieShelves(
@@ -370,19 +473,19 @@ fun HomeScreen(
             onCategoryClick = onCategoryClick
         )
 
-        // 2. Zilizotafsiriwa Kiswahili Shelf Second (Newest movies at the top)
+        // 2. Swahili Translated Kiswahili Shelf Second (Newest movies at the top)
         renderChunkedMovieShelves(
-            primaryTitle = "Zilizotafsiriwa Kiswahili (DJ Afro & Ma DJ)",
-            categoryKey = "Zilizotafsiriwa",
+            primaryTitle = "Swahili Translated (DJ Afro & Ma DJ)",
+            categoryKey = "Swahili Translated",
             movies = state.swahiliMovies,
             onMovieClick = onMovieClick,
             onCategoryClick = onCategoryClick
         )
 
-        // 3. Untranslated Shelf ("Zisizotafsiriwa (Original Audio)")
+        // 3. Untranslated Shelf ("Not Translated (Original Audio)")
         renderChunkedMovieShelves(
-            primaryTitle = "Zisizotafsiriwa (Original Audio)",
-            categoryKey = "Zisizotafsiriwa",
+            primaryTitle = "Not Translated (Original Audio)",
+            categoryKey = "Not Translated",
             movies = state.untranslatedMovies,
             onMovieClick = onMovieClick,
             onCategoryClick = onCategoryClick
@@ -459,6 +562,7 @@ fun HomeScreen(
             onMovieClick = onMovieClick,
             onCategoryClick = onCategoryClick
         )
+        }
     }
 }
 
@@ -566,8 +670,8 @@ fun HeroCarousel(
                                     0.0f to Color.Black.copy(alpha = if (isSmall) 0.45f else 0.55f),
                                     0.22f to Color.Transparent,
                                     0.55f to Color.Transparent,
-                                    0.80f to Color(0x9909090C),
-                                    0.94f to Color(0xEE09090C),
+                                    0.80f to Color(0x990A0A0A),
+                                    0.94f to Color(0xEE0A0A0A),
                                     1.0f to ObsidianBlack
                                 )
                             )
@@ -595,7 +699,7 @@ fun HeroCarousel(
                         Spacer(modifier = Modifier.width(if (isSmall) 8.dp else 10.dp))
                         Text(
                             text = "MovieRoom",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = if (isSmall) 16.sp else 18.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -613,12 +717,12 @@ fun HeroCarousel(
                         // Rating & Genre badges
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
-                                color = CinematicRed,
+                                color = Color(0xFFFFFFFF),
                                 shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text(
                                     text = "FEATURED",
-                                    color = Color.White,
+                                    color = Color(0xFF0A0A0A),
                                     fontSize = if (isSmall) 9.sp else 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(
@@ -660,9 +764,9 @@ fun HeroCarousel(
                         if (movie.isSwahiliTranslated) {
                             Spacer(modifier = Modifier.height(if (isSmall) 6.dp else 8.dp))
                             Surface(
-                                color = Color.White.copy(alpha = 0.14f),
+                                color = Color(0xFFFFFFFF).copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(20.dp),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.38f)),
+                                border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.38f)),
                                 modifier = Modifier.testTag("carousel_swahili_label_${movie.id}")
                             ) {
                                 Row(
@@ -677,8 +781,8 @@ fun HeroCarousel(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Imetafsiriwa Kiswahili",
-                                        color = Color.White,
+                                        text = "Translated in Swahili",
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = if (isSmall) 11.sp else 12.sp,
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.3.sp
@@ -694,8 +798,8 @@ fun HeroCarousel(
                             Button(
                                 onClick = { onPlayClick(movie) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = CinematicRed,
-                                    contentColor = Color.White
+                                    containerColor = Color(0xFFFFFFFF),
+                                    contentColor = Color(0xFF0A0A0A)
                                 ),
                                 contentPadding = PaddingValues(
                                     horizontal = if (isSmall) 16.dp else 20.dp,
@@ -836,6 +940,109 @@ fun MovieRowSection(
                     movie = movie,
                     onClick = { onMovieClick(movie) }
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Continue Watching row: real local watch-history progress (dark + white).
+ * Tap opens the movie detail, where the existing resume prompt continues
+ * from the saved position.
+ */
+@Composable
+private fun ContinueWatchingRow(
+    items: List<Pair<WatchHistoryItem, Movie>>,
+    onMovieClick: (Movie) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "Continue Watching",
+            color = TextPrimary,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.testTag("continue_watching_row")
+        ) {
+            items(items, key = { (historyItem, _) ->
+                WatchHistoryManager.buildPositionKey(historyItem.movieId, historyItem.episodeId)
+            }) { (historyItem, movie) ->
+                val fraction = (historyItem.lastPositionMs.toFloat() / historyItem.durationMs.toFloat())
+                    .coerceIn(0f, 1f)
+                Column(
+                    modifier = Modifier
+                        .width(168.dp)
+                        .clickable { onMovieClick(movie) }
+                        .testTag("continue_watching_card_${movie.id}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(96.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceElevated)
+                    ) {
+                        AsyncImage(
+                            model = com.example.util.MovieCoverUtils.resolveCoverUrl(
+                                movie.title, movie.coverUrl, movie.genres
+                            ),
+                            contentDescription = movie.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFFFFFF)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Resume ${movie.title}",
+                                tint = Color(0xFF0A0A0A),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        // Progress bar: white fill on dark track.
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .background(Color(0xFF2E2E2E))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .fillMaxHeight()
+                                    .background(Color(0xFFFFFFFF))
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = historyItem.episodeTitle?.takeIf { it.isNotBlank() } ?: movie.title,
+                        color = TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Resume at ${historyItem.formattedPosition} • ${historyItem.progressPercent}% watched",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

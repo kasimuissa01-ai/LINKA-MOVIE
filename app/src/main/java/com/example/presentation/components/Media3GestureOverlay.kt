@@ -129,6 +129,10 @@ fun Media3GestureOverlay(
     player: Player? = null,
     onSingleTap: () -> Unit = {},
     onSeekRelative: ((seconds: Int, isForward: Boolean) -> Unit)? = null,
+    // When true (screen locked) every seek/brightness/volume gesture is
+    // swallowed; only a plain tap is reported so the caller can briefly
+    // show its unlock button. Playback itself is never touched.
+    locked: Boolean = false,
     content: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -194,12 +198,30 @@ fun Media3GestureOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(player, activity) {
+            .pointerInput(player, activity, locked) {
                 val touchSlop = 16.dp.toPx()
                 val doubleTapSlop = 140.dp.toPx()
 
                 awaitEachGesture {
                     val downPointer = awaitFirstDown(requireUnconsumed = false)
+                    if (locked) {
+                        // Locked: consume the whole gesture, report only a
+                        // short tap (for the unlock button). No seek, no
+                        // brightness/volume, no double-tap.
+                        val downAt = SystemClock.uptimeMillis()
+                        var upAt = downAt
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == downPointer.id } ?: break
+                            change.consume()
+                            if (!change.pressed) {
+                                upAt = SystemClock.uptimeMillis()
+                                break
+                            }
+                        }
+                        if (upAt - downAt < 420L) onSingleTap()
+                        return@awaitEachGesture
+                    }
                     val downPos = downPointer.position
                     val downTime = SystemClock.uptimeMillis()
                     val totalWidth = size.width.toFloat()
@@ -342,7 +364,7 @@ fun Media3GestureOverlay(
         content()
 
         // ── 1. Double-Tap Seek Ripple Overlay ──
-        doubleTapSeek?.let { seekInfo ->
+        if (!locked) doubleTapSeek?.let { seekInfo ->
             DoubleTapSeekIndicator(
                 seekInfo = seekInfo,
                 modifier = Modifier.fillMaxSize()
@@ -351,7 +373,7 @@ fun Media3GestureOverlay(
 
         // ── 2. Screen Brightness HUD (Left Side) ──
         AnimatedVisibility(
-            visible = showBrightnessHud,
+            visible = showBrightnessHud && !locked,
             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(tween(140)),
             exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(tween(220)),
             modifier = Modifier
@@ -363,7 +385,7 @@ fun Media3GestureOverlay(
 
         // ── 3. Voice / Volume HUD (Right Side) ──
         AnimatedVisibility(
-            visible = showVolumeHud,
+            visible = showVolumeHud && !locked,
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(tween(140)),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(220)),
             modifier = Modifier
@@ -440,7 +462,7 @@ fun DoubleTapSeekIndicator(
 
         // Glassmorphic Center Card
         Surface(
-            color = Color(0xCC0D111A),
+            color = Color(0xCC0A0A0A),
             shape = RoundedCornerShape(24.dp),
             border = BorderStroke(
                 width = 1.5.dp,
@@ -484,7 +506,7 @@ fun DoubleTapSeekIndicator(
 
                     Text(
                         text = "${if (isForward) "+" else "-"}${seekInfo.seconds}s",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.5.sp
@@ -509,7 +531,7 @@ fun DoubleTapSeekIndicator(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (isForward) "Fast Forward" else "Rewind",
-                    color = Color.White.copy(alpha = 0.8f),
+                    color = Color(0xFFFFFFFF).copy(alpha = 0.8f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -545,7 +567,7 @@ fun BrightnessGaugeCard(
     )
 
     Surface(
-        color = Color(0xD90D111A),
+        color = Color(0xD90A0A0A),
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
             1.2.dp,
@@ -602,7 +624,7 @@ fun BrightnessGaugeCard(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0xFFFFF176),
+                                    Color(0xFFFFFFFF),
                                     AmberGold
                                 )
                             )
@@ -612,7 +634,7 @@ fun BrightnessGaugeCard(
 
             Text(
                 text = "${(animatedLevel * 100).roundToInt()}%",
-                color = Color.White,
+                color = Color(0xFFFFFFFF),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -635,7 +657,7 @@ fun VolumeGaugeCard(
     )
 
     Surface(
-        color = Color(0xD90D111A),
+        color = Color(0xD90A0A0A),
         shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
             1.2.dp,
@@ -663,7 +685,7 @@ fun VolumeGaugeCard(
                 else -> Icons.AutoMirrored.Filled.VolumeUp
             }
 
-            val volumeTint = if (animatedLevel <= 0.01f) Color(0xFFFF5252) else ElectricBlue
+            val volumeTint = if (animatedLevel <= 0.01f) Color(0xFF8A8A8A) else ElectricBlue
 
             Icon(
                 imageVector = volumeIcon,
@@ -694,7 +716,7 @@ fun VolumeGaugeCard(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0xFF80EAFF),
+                                    Color(0xFFC9C9C9),
                                     ElectricBlue
                                 )
                             )
@@ -704,7 +726,7 @@ fun VolumeGaugeCard(
 
             Text(
                 text = "${(animatedLevel * 100).roundToInt()}%",
-                color = Color.White,
+                color = Color(0xFFFFFFFF),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )

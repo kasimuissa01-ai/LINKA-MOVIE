@@ -156,13 +156,13 @@ fun CinematicSpinner(
 
             // 2. Track background rings
             drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
+                color = Color(0xFFFFFFFF).copy(alpha = 0.08f),
                 radius = outerRadius,
                 center = center,
                 style = Stroke(width = 3.dp.toPx())
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.05f),
+                color = Color(0xFFFFFFFF).copy(alpha = 0.05f),
                 radius = innerRadius,
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
@@ -222,7 +222,7 @@ fun CinematicSpinner(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.9f),
+                        Color(0xFFFFFFFF).copy(alpha = 0.9f),
                         CinematicRed.copy(alpha = 0.8f),
                         CinematicRedLight.copy(alpha = 0.3f),
                         Color.Transparent
@@ -239,7 +239,7 @@ fun CinematicSpinner(
         Icon(
             imageVector = Icons.Default.PlayArrow,
             contentDescription = null,
-            tint = Color.White.copy(alpha = 0.95f),
+            tint = Color(0xFFFFFFFF).copy(alpha = 0.95f),
             modifier = Modifier
                 .size(18.dp)
                 .scale(pulseScale)
@@ -297,7 +297,7 @@ fun CinematicLoadingOverlay(
                         Brush.radialGradient(
                             colors = listOf(
                                 Color(0xBB000000),
-                                Color(0xF209090C),
+                                Color(0xF20A0A0A),
                                 ObsidianBlack
                             ),
                             radius = 1400f
@@ -321,7 +321,7 @@ fun CinematicLoadingOverlay(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Cancel & Return",
-                            tint = Color.White.copy(alpha = 0.85f)
+                            tint = Color(0xFFFFFFFF).copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -356,7 +356,7 @@ fun CinematicLoadingOverlay(
 
                 // Animated Stage Status Pill with Pulsing Indicator
                 Surface(
-                    color = Color(0x551C1C24),
+                    color = Color(0x55161616),
                     shape = RoundedCornerShape(20.dp),
                     border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33FFFFFF)),
                     modifier = Modifier.padding(horizontal = 16.dp)

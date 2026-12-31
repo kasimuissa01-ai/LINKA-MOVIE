@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -74,6 +73,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.MainActivity
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.repository.AuthRepository
 import com.example.domain.model.DownloadStatus
 import com.example.domain.model.UserRole
@@ -118,10 +118,9 @@ fun ProfileScreen(
     }
     var showClearStorageDialog by remember { mutableStateOf(false) }
 
-    // Settings state
-    var wifiOnlyDownload by remember { mutableStateOf(true) }
-    var autoplayNext by remember { mutableStateOf(true) }
-    var pushNotifications by remember { mutableStateOf(true) }
+    // Settings state: persisted in SharedPreferences, read back on launch.
+    val appSettingsPreferences = remember { AppSettingsPreferences.getInstance(context) }
+    val appSettings by appSettingsPreferences.settings.collectAsState()
     var showAdminPassDialog by remember { mutableStateOf(false) }
     var adminPassInput by remember { mutableStateOf("") }
     var passError by remember { mutableStateOf(false) }
@@ -193,8 +192,8 @@ fun ProfileScreen(
                             .clip(CircleShape)
                             .background(
                                 Brush.linearGradient(
-                                    colors = if (isAdmin) listOf(CinematicRed, Color(0xFFE53935))
-                                    else listOf(ElectricBlue, Color(0xFF7C4DFF))
+                                    colors = if (isAdmin) listOf(CinematicRed, Color(0xFF2E2E2E))
+                                    else listOf(ElectricBlue, Color(0xFF2E2E2E))
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -202,7 +201,7 @@ fun ProfileScreen(
                         Icon(
                             imageVector = if (isAdmin) Icons.Default.AdminPanelSettings else Icons.Default.Person,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(36.dp)
                         )
                     }
@@ -340,7 +339,7 @@ fun ProfileScreen(
                         onClick = onNavigateToAdmin,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CinematicRed,
-                            contentColor = Color.White
+                            contentColor = Color(0xFFFFFFFF)
                         ),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
@@ -374,28 +373,20 @@ fun ProfileScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                SettingToggleRow(
-                    icon = Icons.Default.HighQuality,
-                    title = "Video Quality",
-                    subtitle = "Auto 4K Ultra HD / 1080p",
-                    trailing = {
-                        Text("4K UHD", color = CinematicRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                )
-
-                HorizontalDivider(color = Color(0x1AFFFFFF), thickness = 0.5.dp)
-
+                // No video-quality row: playback uses the uploaded file as-is
+                // (no transcoding), so no quality level is promised here.
                 SettingToggleRow(
                     icon = Icons.Default.Wifi,
                     title = "Download over Wi-Fi only",
                     subtitle = "Save mobile data plan",
                     trailing = {
                         Switch(
-                            checked = wifiOnlyDownload,
-                            onCheckedChange = { wifiOnlyDownload = it },
+                            checked = appSettings.wifiOnlyDownloads,
+                            onCheckedChange = { appSettingsPreferences.setWifiOnlyDownloads(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = CinematicRed,
+                                checkedThumbColor = Color(0xFF0A0A0A),
+                                checkedTrackColor = Color(0xFFFFFFFF),
+                                uncheckedThumbColor = Color(0xFFC9C9C9),
                                 uncheckedTrackColor = SurfaceElevated
                             )
                         )
@@ -410,11 +401,12 @@ fun ProfileScreen(
                     subtitle = "Automatically play next recommended movie",
                     trailing = {
                         Switch(
-                            checked = autoplayNext,
-                            onCheckedChange = { autoplayNext = it },
+                            checked = appSettings.autoplayNext,
+                            onCheckedChange = { appSettingsPreferences.setAutoplayNext(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = CinematicRed,
+                                checkedThumbColor = Color(0xFF0A0A0A),
+                                checkedTrackColor = Color(0xFFFFFFFF),
+                                uncheckedThumbColor = Color(0xFFC9C9C9),
                                 uncheckedTrackColor = SurfaceElevated
                             )
                         )
@@ -429,11 +421,12 @@ fun ProfileScreen(
                     subtitle = "Get notified when new blockbusters drop",
                     trailing = {
                         Switch(
-                            checked = pushNotifications,
-                            onCheckedChange = { pushNotifications = it },
+                            checked = appSettings.notifications,
+                            onCheckedChange = { appSettingsPreferences.setNotifications(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = CinematicRed,
+                                checkedThumbColor = Color(0xFF0A0A0A),
+                                checkedTrackColor = Color(0xFFFFFFFF),
+                                uncheckedThumbColor = Color(0xFFC9C9C9),
                                 uncheckedTrackColor = SurfaceElevated
                             )
                         )
@@ -636,7 +629,7 @@ fun ProfileScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Ultra HD Streaming & Cloudflare R2 Storage",
+                text = "Streaming & offline downloads",
                 color = TextTertiary.copy(alpha = 0.6f),
                 fontSize = 11.sp
             )
@@ -673,7 +666,7 @@ fun ProfileScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = CinematicRed,
-                        contentColor = Color.White
+                        contentColor = Color(0xFFFFFFFF)
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.testTag("confirm_clear_offline_content_button")

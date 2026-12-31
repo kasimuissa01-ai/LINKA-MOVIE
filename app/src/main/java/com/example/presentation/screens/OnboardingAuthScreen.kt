@@ -96,13 +96,13 @@ private const val AUTH_BACKGROUND_IMAGE_URL =
 // Styling constants
 private val EditorialCardBg = Color(0xFFFFFFFF)
 private val EditorialTextBlack = Color(0xFF141312)
-private val EditorialTextMuted = Color(0xFF8E8880)
-private val EditorialBorderSubtle = Color(0xFFE5E0D8)
-private val EditorialAccentRust = Color(0xFFC8522C) // Warm terracotta accent
-private val EditorialButtonDark = Color(0xFF171615)
+private val EditorialTextMuted = Color(0xFF8A8A8A)
+private val EditorialBorderSubtle = Color(0xFFC9C9C9)
+private val EditorialAccentRust = Color(0xFF8A8A8A) // Warm terracotta accent
+private val EditorialButtonDark = Color(0xFF0A0A0A)
 private val EditorialDisabledBg = Color(0x66FFFFFF)
 private val EditorialDisabledText = Color(0x99FFFFFF)
-private val EditorialErrorRed = Color(0xFFE53935)
+private val EditorialErrorRed = Color(0xFF2E2E2E)
 
 data class CountryCode(val code: String, val dialCode: String, val name: String, val flag: String)
 
@@ -302,12 +302,12 @@ fun OnboardingAuthScreen(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.4f), RoundedCornerShape(8.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = "MovieRoom",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp
                         )
@@ -318,8 +318,8 @@ fun OnboardingAuthScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.20f))
-                            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                            .background(Color(0xFFFFFFFF).copy(alpha = 0.20f))
+                            .border(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.35f), CircleShape)
                             .clickable {
                                 authViewModel.loginAsGuest()
                                 onNavigateToHome()
@@ -330,7 +330,7 @@ fun OnboardingAuthScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = "Skip to Home",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -361,7 +361,7 @@ fun OnboardingAuthScreen(
                         fontSize = 36.sp,
                         lineHeight = 40.sp,
                         letterSpacing = (-0.5).sp,
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         textAlign = TextAlign.Start,
                         modifier = Modifier.testTag("headline_text")
                     )
@@ -372,7 +372,7 @@ fun OnboardingAuthScreen(
                         text = "No buffering. No limits.",
                         fontWeight = FontWeight.Normal,
                         fontSize = 15.sp,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = Color(0xFFFFFFFF).copy(alpha = 0.75f),
                         textAlign = TextAlign.Start,
                         modifier = Modifier.testTag("sub_copy_text")
                     )
@@ -586,13 +586,13 @@ fun OnboardingAuthScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Entering Cinema...",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Normal
                             )
@@ -603,7 +603,7 @@ fun OnboardingAuthScreen(
                                               com.example.data.repository.AuthRepository.isAdminPhoneNumber("${selectedCountry.dialCode}$digitsEntered")
                         Text(
                             text = if (isAdminEntering) "Enter as Administrator" else "Start Watching",
-                            color = if (isFormValid) Color.White else EditorialDisabledText,
+                            color = if (isFormValid) Color(0xFFFFFFFF) else EditorialDisabledText,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -618,7 +618,7 @@ fun OnboardingAuthScreen(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Normal,
                     letterSpacing = 3.sp,
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = Color(0xFFFFFFFF).copy(alpha = 0.55f),
                     modifier = Modifier.testTag("brand_wordmark")
                 )
 

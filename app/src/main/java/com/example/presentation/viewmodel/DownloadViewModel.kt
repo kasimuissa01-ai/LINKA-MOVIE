@@ -3,6 +3,7 @@ package com.example.presentation.viewmodel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.analytics.AppAnalyticsManager
 import com.example.data.download.EpisodeDownloadProgress
 import com.example.data.download.EpisodeDownloadProgressManager
 import com.example.data.repository.MovieRepository
@@ -65,7 +66,16 @@ class DownloadViewModel(
         }
     }
 
+    private fun trackDownloadStarted(movie: Movie, context: Context, episode: Episode? = null) {
+        AppAnalyticsManager.getInstance(context).trackEvent(
+            eventName = "download_started",
+            movieId = movie.id,
+            properties = mapOf("episode_id" to (episode?.id ?: ""), "title" to movie.title)
+        )
+    }
+
     fun startDownload(movie: Movie, context: Context, episode: Episode? = null) {
+        trackDownloadStarted(movie, context, episode)
         viewModelScope.launch {
             if (episode != null) {
                 val uid = repository.userSession.value.uid
@@ -78,6 +88,7 @@ class DownloadViewModel(
     }
 
     fun startEpisodeDownload(movie: Movie, episode: Episode, context: Context) {
+        trackDownloadStarted(movie, context, episode)
         val uid = repository.userSession.value.uid
         val manager = progressManager ?: EpisodeDownloadProgressManager.getInstance(context)
         manager.startEpisodeDownload(movie, episode, uid)
@@ -111,6 +122,7 @@ class DownloadViewModel(
                 if (episode != null) {
                     startEpisodeDownload(movie, episode, context)
                 } else {
+                    trackDownloadStarted(movie, context)
                     repository.retryDownload(item.id, movie, context, null)
                 }
             } else {

@@ -117,8 +117,8 @@ class CloudflareR2PresignedClient(
             Log.w(TAG, "getDownloadUrl remote call fallback: ${e.message}")
         }
 
-        // Resilient fallback for offline / demo environment
-        return@withContext "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"
+        // No wrong-movie fallback: empty means caller shows loading/offline Retry.
+        return@withContext ""
     }
 
     /**

@@ -476,15 +476,15 @@ fun AdminAddEditMovieScreen(
             // Render backend status pill
             Surface(
                 color = when (supabaseStatus.first) {
-                    true -> Color(0xFF1B3D2B)
-                    false -> Color(0xFF3E2319)
+                    true -> Color(0xFF161616)
+                    false -> Color(0xFF161616)
                     else -> SurfaceDark
                 },
                 shape = RoundedCornerShape(12.dp),
                 border = androidx.compose.foundation.BorderStroke(
                     1.dp,
                     when (supabaseStatus.first) {
-                        true -> Color(0xFF4CAF50).copy(alpha = 0.5f)
+                        true -> Color(0xFF2E2E2E).copy(alpha = 0.5f)
                         false -> AmberGold.copy(alpha = 0.5f)
                         else -> Color(0x33FFFFFF)
                     }
@@ -499,7 +499,7 @@ fun AdminAddEditMovieScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(12.dp),
                             strokeWidth = 1.5.dp,
-                            color = Color.White
+                            color = Color(0xFFFFFFFF)
                         )
                     } else {
                         Box(
@@ -508,7 +508,7 @@ fun AdminAddEditMovieScreen(
                                 .clip(CircleShape)
                                 .background(
                                     when (supabaseStatus.first) {
-                                        true -> Color(0xFF4CAF50)
+                                        true -> Color(0xFF2E2E2E)
                                         false -> AmberGold
                                         else -> Color.Gray
                                     }
@@ -811,13 +811,13 @@ fun AdminAddEditMovieScreen(
                             Icon(
                                 imageVector = Icons.Default.Movie,
                                 contentDescription = null,
-                                tint = if (!isSeries) Color.White else TextSecondary,
+                                tint = if (!isSeries) Color(0xFFFFFFFF) else TextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Single Movie",
-                                color = if (!isSeries) Color.White else TextSecondary,
+                                color = if (!isSeries) Color(0xFFFFFFFF) else TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -844,13 +844,13 @@ fun AdminAddEditMovieScreen(
                             Icon(
                                 imageVector = Icons.Default.VideoLibrary,
                                 contentDescription = null,
-                                tint = if (isSeries) Color.White else TextSecondary,
+                                tint = if (isSeries) Color(0xFFFFFFFF) else TextSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "TV Series",
-                                color = if (isSeries) Color.White else TextSecondary,
+                                color = if (isSeries) Color(0xFFFFFFFF) else TextSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -914,7 +914,7 @@ fun AdminAddEditMovieScreen(
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = CinematicRed,
-                        selectedLabelColor = Color.White,
+                        selectedLabelColor = Color(0xFFFFFFFF),
                         containerColor = SurfaceDark,
                         labelColor = TextSecondary
                     )
@@ -991,8 +991,8 @@ fun AdminAddEditMovieScreen(
                         )
                     },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = Color(0xFF2196F3),
-                        selectedLabelColor = Color.White,
+                        selectedContainerColor = Color(0xFF2E2E2E),
+                        selectedLabelColor = Color(0xFFFFFFFF),
                         containerColor = SurfaceDark,
                         labelColor = TextSecondary
                     )
@@ -1007,7 +1007,7 @@ fun AdminAddEditMovieScreen(
             singleLine = true,
             label = { Text("Selected Country", color = TextSecondary, fontSize = 12.sp) },
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF2196F3),
+                focusedBorderColor = Color(0xFF2E2E2E),
                 unfocusedBorderColor = Color(0x33FFFFFF),
                 focusedContainerColor = SurfaceDark,
                 unfocusedContainerColor = SurfaceDark,
@@ -1151,7 +1151,7 @@ fun AdminAddEditMovieScreen(
                                     when {
                                         isChecking -> Color(0x223B82F6)
                                         isOptimized -> Color(0x2210B981)
-                                        else -> Color(0x22F59E0B)
+                                        else -> Color(0x228A8A8A)
                                     }
                                 )
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1164,9 +1164,9 @@ fun AdminAddEditMovieScreen(
                                 },
                                 contentDescription = null,
                                 tint = when {
-                                    isChecking -> Color(0xFF60A5FA)
-                                    isOptimized -> Color(0xFF34D399)
-                                    else -> Color(0xFFFBBF24)
+                                    isChecking -> Color(0xFF8A8A8A)
+                                    isOptimized -> Color(0xFF8A8A8A)
+                                    else -> Color(0xFFC9C9C9)
                                 },
                                 modifier = Modifier.size(16.dp)
                             )
@@ -1178,9 +1178,9 @@ fun AdminAddEditMovieScreen(
                                     else -> "Automatic Range-Streaming enabled (Safe for direct playback)"
                                 },
                                 color = when {
-                                    isChecking -> Color(0xFF93C5FD)
-                                    isOptimized -> Color(0xFF6EE7B7)
-                                    else -> Color(0xFFFDE68A)
+                                    isChecking -> Color(0xFFC9C9C9)
+                                    isOptimized -> Color(0xFFC9C9C9)
+                                    else -> Color(0xFFFFFFFF)
                                 },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
@@ -1233,7 +1233,7 @@ fun AdminAddEditMovieScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ElectricBlue,
-                                    contentColor = Color.White
+                                    contentColor = Color(0xFFFFFFFF)
                                 ),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.testTag("btn_browse_files_video")
@@ -1306,13 +1306,13 @@ fun AdminAddEditMovieScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Surface(
-                            color = Color(0x224CAF50),
+                            color = Color(0x222E2E2E),
                             shape = RoundedCornerShape(6.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
                                 text = "✓ Cloudflare R2 Stream URL • Ready to sync",
-                                color = Color(0xFF81C784),
+                                color = Color(0xFFC9C9C9),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1380,7 +1380,7 @@ fun AdminAddEditMovieScreen(
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = streamVerificationResult ?: "",
-                            color = if (streamVerificationResult?.startsWith("Online") == true) Color(0xFF81C784) else AmberGold,
+                            color = if (streamVerificationResult?.startsWith("Online") == true) Color(0xFFC9C9C9) else AmberGold,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
                         )
@@ -1452,7 +1452,7 @@ fun AdminAddEditMovieScreen(
                             modifier = Modifier
                                 .size(width = 80.dp, height = 110.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                                .border(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.15f), RoundedCornerShape(8.dp))
                         ) {
                             AsyncImage(
                                 model = coverUrl,
@@ -1486,7 +1486,7 @@ fun AdminAddEditMovieScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = SurfaceElevated,
-                                    contentColor = Color.White
+                                    contentColor = Color(0xFFFFFFFF)
                                 ),
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -1588,7 +1588,7 @@ fun AdminAddEditMovieScreen(
                     checked = isFeaturedOnCarousel,
                     onCheckedChange = { isFeaturedOnCarousel = it },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
+                        checkedThumbColor = Color(0xFFFFFFFF),
                         checkedTrackColor = CinematicRed,
                         uncheckedTrackColor = SurfaceElevated
                     ),
@@ -1625,7 +1625,7 @@ fun AdminAddEditMovieScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = "Imetafsiriwa Kiswahili",
+                            text = "Translated in Swahili",
                             color = TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
@@ -1641,7 +1641,7 @@ fun AdminAddEditMovieScreen(
                     checked = isSwahiliTranslated,
                     onCheckedChange = { isSwahiliTranslated = it },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
+                        checkedThumbColor = Color(0xFFFFFFFF),
                         checkedTrackColor = AmberGold,
                         uncheckedTrackColor = SurfaceElevated
                     ),
@@ -1755,7 +1755,7 @@ fun AdminAddEditMovieScreen(
                     checked = isTrending,
                     onCheckedChange = { isTrending = it },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
+                        checkedThumbColor = Color(0xFFFFFFFF),
                         checkedTrackColor = AmberGold,
                         uncheckedTrackColor = SurfaceElevated
                     ),
@@ -1848,7 +1848,7 @@ fun AdminAddEditMovieScreen(
             colors = CardDefaults.cardColors(containerColor = SurfaceDark),
             border = androidx.compose.foundation.BorderStroke(
                 1.dp,
-                if (episodesList.isNotEmpty()) Color(0xFF00C853).copy(alpha = 0.4f) else Color(0x22FFFFFF)
+                if (episodesList.isNotEmpty()) Color(0xFF8A8A8A).copy(alpha = 0.4f) else Color(0x22FFFFFF)
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -1864,7 +1864,7 @@ fun AdminAddEditMovieScreen(
                         Icon(
                             imageVector = Icons.Default.VideoLibrary,
                             contentDescription = null,
-                            tint = if (episodesList.isNotEmpty()) Color(0xFF69F0AE) else TextSecondary,
+                            tint = if (episodesList.isNotEmpty()) Color(0xFFC9C9C9) else TextSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1951,7 +1951,7 @@ fun AdminAddEditMovieScreen(
                             ) {
                                 Text(
                                     text = "Map to S1E1",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1981,7 +1981,7 @@ fun AdminAddEditMovieScreen(
                             ) {
                                 Text(
                                     text = "Season $s",
-                                    color = if (isSelected) Color.White else TextSecondary,
+                                    color = if (isSelected) Color(0xFFFFFFFF) else TextSecondary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -2056,7 +2056,7 @@ fun AdminAddEditMovieScreen(
                                 ) {
                                     val isS1E1 = ep.seasonNumber == 1 && ep.episodeNumber == 1
                                     Surface(
-                                        color = if (isS1E1) Color(0x33E50914) else SurfaceDark,
+                                        color = if (isS1E1) Color(0x332E2E2E) else SurfaceDark,
                                         shape = RoundedCornerShape(4.dp),
                                         border = if (isS1E1) androidx.compose.foundation.BorderStroke(1.dp, CinematicRed.copy(alpha = 0.5f)) else null
                                     ) {
@@ -2089,7 +2089,7 @@ fun AdminAddEditMovieScreen(
                                                 ep.subtitleUrl.isNotBlank() ||
                                                 pendingEpisodeSubtitleUris.containsKey(ep.id)
                                             Surface(
-                                                color = if (hasEpSub) Color(0xFF1B3D2B) else Color(0x33F59E0B),
+                                                color = if (hasEpSub) Color(0xFF161616) else Color(0x338A8A8A),
                                                 shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier
                                                     .clickable {
@@ -2100,7 +2100,7 @@ fun AdminAddEditMovieScreen(
                                             ) {
                                                 Text(
                                                     text = if (hasEpSub) "EN SUB" else "+ SUB",
-                                                    color = if (hasEpSub) Color(0xFF69F0AE) else AmberGold,
+                                                    color = if (hasEpSub) Color(0xFFC9C9C9) else AmberGold,
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2256,7 +2256,7 @@ fun AdminAddEditMovieScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Surface(
-                        color = Color(0x22F59E0B),
+                        color = Color(0x228A8A8A),
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
@@ -2275,17 +2275,17 @@ fun AdminAddEditMovieScreen(
         if (uploadProgressState.isCompleted) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1B3D2B)),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.6f)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF161616)),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF4CAF50), modifier = Modifier.size(26.dp))
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF2E2E2E), modifier = Modifier.size(26.dp))
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Movie Published Successfully!", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            Text(uploadProgressState.statusMessage, color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
+                            Text("Movie Published Successfully!", color = Color(0xFFFFFFFF), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(uploadProgressState.statusMessage, color = Color(0xFFFFFFFF).copy(alpha = 0.85f), fontSize = 12.sp)
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -2295,8 +2295,8 @@ fun AdminAddEditMovieScreen(
                             onBackClick()
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF4CAF50),
-                            contentColor = Color.White
+                            containerColor = Color(0xFF2E2E2E),
+                            contentColor = Color(0xFFFFFFFF)
                         ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -2313,7 +2313,7 @@ fun AdminAddEditMovieScreen(
         if (uploadProgressState.error != null && !uploadProgressState.isCompleted) {
             Card(
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF3B1F1F)),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF161616)),
                 border = androidx.compose.foundation.BorderStroke(1.dp, CinematicRed.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -2322,8 +2322,8 @@ fun AdminAddEditMovieScreen(
                         Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = CinematicRed, modifier = Modifier.size(24.dp))
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Upload Notice", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            Text(uploadProgressState.error ?: "Upload encountered an issue", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                            Text("Upload Notice", color = Color(0xFFFFFFFF), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(uploadProgressState.error ?: "Upload encountered an issue", color = Color(0xFFFFFFFF).copy(alpha = 0.8f), fontSize = 12.sp)
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
@@ -2531,7 +2531,7 @@ fun AdminAddEditMovieScreen(
             enabled = !uploadProgressState.isUploading,
             colors = ButtonDefaults.buttonColors(
                 containerColor = CinematicRed,
-                contentColor = Color.White
+                contentColor = Color(0xFFFFFFFF)
             ),
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier

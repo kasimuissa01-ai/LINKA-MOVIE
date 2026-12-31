@@ -1,6 +1,8 @@
 package com.example.presentation.screens
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.util.Rational
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
@@ -70,7 +72,11 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -82,7 +88,9 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -209,6 +217,22 @@ fun MovieDetailScreen(
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showPlayerControls by remember { mutableStateOf(true) }
+    // Screen lock (inline + fullscreen): hides controls, swallows gestures,
+    // movie keeps playing; a tap while locked briefly shows only unlock.
+    var isLocked by remember(movie.id) { mutableStateOf(false) }
+    var showUnlockIcon by remember(movie.id) { mutableStateOf(false) }
+    var unlockIconTick by remember(movie.id) { mutableStateOf(0) }
+    LaunchedEffect(showUnlockIcon, unlockIconTick) {
+        if (showUnlockIcon) {
+            delay(1800)
+            showUnlockIcon = false
+        }
+    }
+    val revealUnlockIcon: () -> Unit = {
+        showUnlockIcon = true
+        unlockIconTick++
+    }
+    var showNextConfirm by remember(movie.id) { mutableStateOf(false) }
     var showInlineSubtitleCustomizer by remember(movie.id) { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
 
@@ -258,8 +282,10 @@ fun MovieDetailScreen(
     }
 
     // Intercept hardware/gesture Back: close subtitle customizer first, then exit fullscreen without leaving screen
-    BackHandler(enabled = isFullscreen || showInlineSubtitleCustomizer) {
-        if (showInlineSubtitleCustomizer) {
+    BackHandler(enabled = isFullscreen || showInlineSubtitleCustomizer || isLocked) {
+        if (isLocked) {
+            revealUnlockIcon()
+        } else if (showInlineSubtitleCustomizer) {
             showInlineSubtitleCustomizer = false
         } else {
             exitFullscreen()
@@ -382,8 +408,8 @@ fun MovieDetailScreen(
     }
 
     // Auto-hide player controls overlay after 3 seconds
-    LaunchedEffect(showPlayerControls, isPlaying, showInlineResumePrompt) {
-        if (showPlayerControls && isPlaying && !showInlineResumePrompt) {
+    LaunchedEffect(showPlayerControls, isPlaying, showInlineResumePrompt, isLocked) {
+        if (showPlayerControls && isPlaying && !showInlineResumePrompt && !isLocked) {
             delay(3500)
             showPlayerControls = false
         }
@@ -610,6 +636,7 @@ fun MovieDetailScreen(
             override fun onPlaybackStateChanged(state: Int) {
                 isBuffering = (state == Player.STATE_BUFFERING)
                 if (state == Player.STATE_READY) {
+                    playerRetryAttempts = 0
                     durationMs = inlinePlayer.duration.coerceAtLeast(0L)
                     streamError = null
                 } else if (state == Player.STATE_ENDED && !currentShowInlineResumePrompt) {
@@ -687,13 +714,29 @@ fun MovieDetailScreen(
                     return
                 }
 
-                // Try alternative verified movie stream URL from public R2 CDN (excluding current failed URI)
-                val candidateStreams = listOf(
-                    R2UrlUtils.canonicalizeStreamUrl(movie.videoStreamUrl, movie.videoKey),
-                    "https://${R2UrlUtils.PUBLIC_R2_DOMAIN}/videos/1789152583701-snippe_fierce_.mp4",
-                    "https://${R2UrlUtils.PUBLIC_R2_DOMAIN}/videos/1789329122943-speed_demon.mp4"
-                )
-                val workingStream = candidateStreams.firstOrNull { it.isNotBlank() && it.startsWith("http") && it != currentFailed }
+                // Only ever retry THIS selected movie's own stream. Never substitute
+                // another title (previously hardcoded Sniper Fierce/Speed Demon URLs
+                // played a wrong movie when the connection failed).
+                if (!hasInternet && !isLocalPlayback) {
+                    // Keep loading animation, then clear offline state with Retry.
+                    isBuffering = true
+                    streamError = "No internet connection. Check your connection and tap Retry."
+                    try { inlinePlayer.pause() } catch (_: Exception) {}
+                    return
+                }
+                // Same title/episode only: for episodes after S1E1 use that
+                // episode's own stream, never the whole-movie/Episode 1 URL.
+                val failedEpisode = currentActiveEpisode
+                val workingStream = if (failedEpisode == null ||
+                    (failedEpisode.seasonNumber == 1 && failedEpisode.episodeNumber == 1)
+                ) {
+                    R2UrlUtils.canonicalizeStreamUrl(movie.videoStreamUrl, movie.videoKey)
+                } else {
+                    R2UrlUtils.canonicalizeStreamUrl(
+                        failedEpisode.videoStreamUrl,
+                        failedEpisode.videoKey
+                    )
+                }.takeIf { it.isNotBlank() && it.startsWith("http") && it != currentFailed }
 
                 if (!workingStream.isNullOrBlank()) {
                     try {
@@ -733,10 +776,14 @@ fun MovieDetailScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    flushInlineProgress(true)
-                    inlinePlayer.pause()
-                    isPlaying = false
-                    activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        activity?.isInPictureInPictureMode == true
+                    if (!inPip) {
+                        flushInlineProgress(true)
+                        inlinePlayer.pause()
+                        isPlaying = false
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (isPlaying) {
@@ -768,6 +815,79 @@ fun MovieDetailScreen(
             other.genres.any { g -> movie.genres.contains(g) }
         }
         if (genreMatches.isNotEmpty()) genreMatches else related.sortedByDescending { it.rating }
+    }
+
+    // Next: next episode for series, else first recommended movie.
+    val nextEpisode = remember(movie, selectedEpisodeId) {
+        if (movie.episodes.isNotEmpty()) {
+            EpisodePlaybackUtils.resolveNextEpisode(movie, selectedEpisodeId)
+        } else null
+    }
+    val nextRecommendedMovie = if (movie.episodes.isEmpty()) {
+        recommendations.firstOrNull()
+    } else null
+    val hasNext = nextEpisode != null || nextRecommendedMovie != null
+    val nextLabel = nextEpisode?.let {
+        "S${it.seasonNumber}E${it.episodeNumber} ${it.title}"
+    } ?: nextRecommendedMovie?.title.orEmpty()
+    val playNextNow: () -> Unit = {
+        showNextConfirm = false
+        val ep = nextEpisode
+        if (ep != null) {
+            offlineNextMissingEpisode = null
+            lastEndedHandledKey = null
+            skipResumePromptForEpisodeId = ep.id
+            selectedEpisodeId = ep.id
+            showPlayerControls = true
+        } else if (nextRecommendedMovie != null) {
+            flushInlineProgress(true)
+            if (isFullscreen) exitFullscreen()
+            onSelectRecommendedMovie(nextRecommendedMovie)
+        }
+    }
+    val requestNext: () -> Unit = {
+        val dur = durationMs
+        val fraction = if (dur > 0L) {
+            currentPositionMs.toFloat() / dur.toFloat()
+        } else 0f
+        // Confirm only when clearly mid-movie; near start/end switch directly.
+        if (fraction > 0.10f && fraction < 0.90f) {
+            showNextConfirm = true
+        } else {
+            playNextNow()
+        }
+    }
+
+    // Picture-in-picture (manifest already declares supportsPictureInPicture).
+    val isInPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        activity?.isInPictureInPictureMode == true
+    val enterPip: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                showPlayerControls = false
+                activity?.enterPictureInPictureMode(detailPipParams(autoEnter = false))
+            } catch (_: Exception) { }
+        }
+    }
+    // Auto-enter PiP on leaving the app only from fullscreen playback
+    // (Android 12+); cleared otherwise so browsing never auto-enters.
+    LaunchedEffect(isFullscreen, isPlaying) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                activity?.setPictureInPictureParams(
+                    detailPipParams(autoEnter = isFullscreen && isPlaying)
+                )
+            } catch (_: Exception) { }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    activity?.setPictureInPictureParams(detailPipParams(autoEnter = false))
+                } catch (_: Exception) { }
+            }
+        }
     }
 
     val detailCover = remember(movie.id) {
@@ -818,7 +938,7 @@ fun MovieDetailScreen(
                                         .fillMaxSize()
                                         .background(
                                             Brush.verticalGradient(
-                                                listOf(Color(0xFF1E1E28), Color(0xFF121218))
+                                                listOf(Color(0xFF161616), Color(0xFF0A0A0A))
                                             )
                                         ),
                                     contentAlignment = Alignment.Center
@@ -836,7 +956,7 @@ fun MovieDetailScreen(
                                         .fillMaxSize()
                                         .background(
                                             Brush.verticalGradient(
-                                                listOf(Color(0xFF281C26), Color(0xFF16101A))
+                                                listOf(Color(0xFF161616), Color(0xFF0A0A0A))
                                             )
                                         ),
                                     contentAlignment = Alignment.Center
@@ -966,7 +1086,7 @@ fun MovieDetailScreen(
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(
-                                                text = "Imetafsiriwa Kiswahili",
+                                                text = "Translated in Swahili",
                                                 color = AmberGold,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
@@ -1017,7 +1137,7 @@ fun MovieDetailScreen(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CinematicRed,
-                                contentColor = Color.White
+                                contentColor = Color(0xFFFFFFFF)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1073,7 +1193,7 @@ fun MovieDetailScreen(
                                 Icon(
                                     Icons.Default.Check,
                                     contentDescription = "Downloaded",
-                                    tint = Color(0xFF4CAF50)
+                                    tint = Color(0xFF2E2E2E)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Downloaded (Offline Ready)", fontWeight = FontWeight.SemiBold)
@@ -1282,8 +1402,11 @@ fun MovieDetailScreen(
             // Custom Gesture Overlay for Double-Tap Seek (+/-10s), Brightness (Left Swipe), Voice/Volume (Right Swipe)
             Media3GestureOverlay(
                 player = inlinePlayer,
+                locked = isLocked,
                 onSingleTap = {
-                    if (!showInlineResumePrompt && !showInlineSubtitleCustomizer) {
+                    if (isLocked) {
+                        revealUnlockIcon()
+                    } else if (!showInlineResumePrompt && !showInlineSubtitleCustomizer) {
                         showPlayerControls = !showPlayerControls
                     }
                 },
@@ -1315,9 +1438,9 @@ fun MovieDetailScreen(
 
                 val shimmerBrush = Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF15151E),
-                        Color(0xFF262638),
-                        Color(0xFF15151E)
+                        Color(0xFF0A0A0A),
+                        Color(0xFF161616),
+                        Color(0xFF0A0A0A)
                     ),
                     start = androidx.compose.ui.geometry.Offset(shimmerTranslate - 300f, 0f),
                     end = androidx.compose.ui.geometry.Offset(shimmerTranslate, 280f)
@@ -1338,10 +1461,10 @@ fun MovieDetailScreen(
                     contentDescription = movie.title,
                     contentScale = ContentScale.Crop,
                     loading = {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF15151E)))
+                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0A)))
                     },
                     error = {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF15151E)))
+                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0A0A0A)))
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -1418,24 +1541,42 @@ fun MovieDetailScreen(
             // Error message banner if stream failed
             streamError?.let { err ->
                 Surface(
-                    color = Color(0xDDCC1111),
-                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xEE161616),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier.padding(16.dp)
                     ) {
-                        Text("Video stream unavailable", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(err, color = Color.LightGray, fontSize = 11.sp)
+                        if (isBuffering) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.size(32.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        Text(movie.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(err, color = Color.LightGray, fontSize = 12.sp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                // Retry the same selected movie only.
+                                streamError = null
+                                isBuffering = true
+                                try {
+                                    inlinePlayer.prepare()
+                                    inlinePlayer.playWhenReady = true
+                                    inlinePlayer.play()
+                                } catch (_: Exception) {}
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
+                        ) { Text("Retry") }
                     }
                 }
             }
 
             // Resume Playback Prompt Card (Shown when local saved position >= 3s is found)
-            if (showInlineResumePrompt && pendingInlineResumeMs > 0L && streamError == null) {
+            if (showInlineResumePrompt && pendingInlineResumeMs > 0L && streamError == null && !isLocked && !isInPip) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1462,7 +1603,7 @@ fun MovieDetailScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
 
@@ -1481,7 +1622,7 @@ fun MovieDetailScreen(
                         ) {
                             Text(
                                 text = "Resume Watching?",
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -1491,7 +1632,7 @@ fun MovieDetailScreen(
                                     append("Saved at ${WatchHistoryManager.formatTimestamp(pendingInlineResumeMs)}")
                                     if (isAnyOfflineCompleted) append(" • Offline")
                                 },
-                                color = Color(0xFFCCCCCC),
+                                color = Color(0xFFC9C9C9),
                                 fontSize = 12.sp
                             )
                             Spacer(modifier = Modifier.height(12.dp))
@@ -1520,7 +1661,7 @@ fun MovieDetailScreen(
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("detail_start_over_button")
                                 ) {
-                                    Text("Start Over", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("Start Over", color = Color(0xFFFFFFFF), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                 }
                                 Button(
                                     onClick = {
@@ -1534,7 +1675,7 @@ fun MovieDetailScreen(
                                         isPlaying = true
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                    colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color(0xFFFFFFFF)),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     modifier = Modifier.testTag("detail_resume_confirm_button")
                                 ) {
@@ -1554,7 +1695,7 @@ fun MovieDetailScreen(
 
             // Auto-advance offline episode confirmation pill
             AnimatedVisibility(
-                visible = autoAdvancedBanner != null && !showInlineResumePrompt && offlineNextMissingEpisode == null && streamError == null,
+                visible = autoAdvancedBanner != null && !showInlineResumePrompt && offlineNextMissingEpisode == null && streamError == null && !isLocked && !isInPip,
                 enter = fadeIn(tween(200)),
                 exit = fadeOut(tween(300)),
                 modifier = Modifier
@@ -1563,9 +1704,9 @@ fun MovieDetailScreen(
                     .padding(top = 10.dp)
             ) {
                 Surface(
-                    color = Color(0xE6141820),
+                    color = Color(0xE60A0A0A),
                     shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.55f)),
                     modifier = Modifier.testTag("detail_auto_advance_banner")
                 ) {
                     Row(
@@ -1576,12 +1717,12 @@ fun MovieDetailScreen(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = Color(0xFF4CAF50),
+                            tint = Color(0xFF2E2E2E),
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = autoAdvancedBanner.orEmpty(),
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -1593,7 +1734,7 @@ fun MovieDetailScreen(
 
             // End-of-episode notice card when next episode is NOT downloaded offline
             val missingOfflineEp = offlineNextMissingEpisode
-            if (missingOfflineEp != null && !showInlineResumePrompt && streamError == null) {
+            if (missingOfflineEp != null && !showInlineResumePrompt && streamError == null && !isLocked && !isInPip) {
                 val hasInternet = remember(missingOfflineEp.id) {
                     try {
                         val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -1629,14 +1770,14 @@ fun MovieDetailScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = if (isFullscreen) "Exit Fullscreen" else "Back",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
 
                     Surface(
                         color = SurfaceDark,
                         shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.16f)),
                         modifier = Modifier
                             .align(Alignment.Center)
                             .widthIn(max = 380.dp)
@@ -1691,7 +1832,7 @@ fun MovieDetailScreen(
                             }
                             Text(
                                 text = EpisodePlaybackUtils.formatOfflineMissingMessage(missingOfflineEp),
-                                color = Color.White,
+                                color = Color(0xFFFFFFFF),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 2,
@@ -1758,7 +1899,7 @@ fun MovieDetailScreen(
                                             selectedEpisodeId = missingOfflineEp.id
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color.White),
+                                        colors = ButtonDefaults.buttonColors(containerColor = CinematicRed, contentColor = Color(0xFFFFFFFF)),
                                         contentPadding = PaddingValues(horizontal = 8.dp),
                                         modifier = Modifier
                                             .weight(1.1f)
@@ -1779,6 +1920,8 @@ fun MovieDetailScreen(
             // Video Controls Scrim Overlay
             AnimatedVisibility(
                 visible = showPlayerControls &&
+                    !isLocked &&
+                    !isInPip &&
                     !showInlineSubtitleCustomizer &&
                     !showInlineResumePrompt &&
                     offlineNextMissingEpisode == null,
@@ -1793,6 +1936,30 @@ fun MovieDetailScreen(
                             .fillMaxSize()
                             .background(Color(0x77000000))
                     ) {
+                        // Lock button: left side, shown briefly with controls.
+                        IconButton(
+                            onClick = {
+                                isLocked = true
+                                showPlayerControls = false
+                                showInlineSubtitleCustomizer = false
+                                revealUnlockIcon()
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 16.dp)
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .testTag("detail_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Lock screen",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+
                         // Top row: Back/Collapse, Title & Specs, Subtitle Settings Gear
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1817,7 +1984,7 @@ fun MovieDetailScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = "Exit Fullscreen",
-                                        tint = Color.White
+                                        tint = Color(0xFFFFFFFF)
                                     )
                                 }
 
@@ -1829,7 +1996,7 @@ fun MovieDetailScreen(
                                     } ?: movie.title
                                     Text(
                                         text = fsTitle,
-                                        color = Color.White,
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -1843,7 +2010,7 @@ fun MovieDetailScreen(
                                     if (specsText.isNotBlank()) {
                                         Text(
                                             text = specsText,
-                                            color = Color.White.copy(alpha = 0.75f),
+                                            color = Color(0xFFFFFFFF).copy(alpha = 0.75f),
                                             fontSize = 11.sp
                                         )
                                     }
@@ -1865,7 +2032,7 @@ fun MovieDetailScreen(
                                     Icon(
                                         imageVector = Icons.Default.Settings,
                                         contentDescription = "Subtitle Settings",
-                                        tint = Color.White,
+                                        tint = Color(0xFFFFFFFF),
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -1893,7 +2060,7 @@ fun MovieDetailScreen(
                                 Icon(
                                     imageVector = Icons.Default.Replay10,
                                     contentDescription = "Rewind 10s",
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -1917,7 +2084,7 @@ fun MovieDetailScreen(
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(38.dp)
                                 )
                             }
@@ -1940,7 +2107,7 @@ fun MovieDetailScreen(
                                 Icon(
                                     imageVector = Icons.Default.Forward10,
                                     contentDescription = "Forward 10s",
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(28.dp)
                                 )
                             }
@@ -1968,15 +2135,75 @@ fun MovieDetailScreen(
                             ) {
                                 Text(
                                     text = "${formatDetailTime(current)} / ${formatDetailTime(duration)}",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (hasNext) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .clickable { requestNext() }
+                                                .testTag("detail_next_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.SkipNext,
+                                                    contentDescription = "Play next",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Next",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
+
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .clickable { enterPip() }
+                                                .testTag("detail_pip_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PictureInPictureAlt,
+                                                    contentDescription = "Picture in picture",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "PiP",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                    }
+
                                     // Aspect Ratio Toggle
                                     Surface(
-                                        color = Color.White.copy(alpha = 0.15f),
+                                        color = Color(0xFFFFFFFF).copy(alpha = 0.15f),
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
                                             .clickable {
@@ -1993,7 +2220,7 @@ fun MovieDetailScreen(
                                                 AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch"
                                                 else -> "Fit"
                                             },
-                                            color = Color.White,
+                                            color = Color(0xFFFFFFFF),
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -2010,7 +2237,7 @@ fun MovieDetailScreen(
                                         Icon(
                                             imageVector = Icons.Default.ScreenRotation,
                                             contentDescription = "Rotate Screen",
-                                            tint = Color.White,
+                                            tint = Color(0xFFFFFFFF),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -2054,6 +2281,29 @@ fun MovieDetailScreen(
                             .fillMaxSize()
                             .background(Color(0x77000000))
                     ) {
+                        // Lock button: left side, shown briefly with controls.
+                        IconButton(
+                            onClick = {
+                                isLocked = true
+                                showPlayerControls = false
+                                revealUnlockIcon()
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 10.dp)
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
+                                .testTag("detail_inline_lock_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "Lock screen",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
                         // Top row: Back button & Fullscreen button
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2081,7 +2331,7 @@ fun MovieDetailScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = if (isFullscreen) "Exit Fullscreen" else "Back",
-                                    tint = Color.White
+                                    tint = Color(0xFFFFFFFF)
                                 )
                             }
 
@@ -2102,7 +2352,7 @@ fun MovieDetailScreen(
                                         Icon(
                                             imageVector = Icons.Default.Settings,
                                             contentDescription = "Subtitle Settings",
-                                            tint = Color.White,
+                                            tint = Color(0xFFFFFFFF),
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -2129,7 +2379,7 @@ fun MovieDetailScreen(
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = Color.White,
+                                tint = Color(0xFFFFFFFF),
                                 modifier = Modifier.size(32.dp)
                             )
                         }
@@ -2160,7 +2410,7 @@ fun MovieDetailScreen(
                                     } ?: movie.title
                                     Text(
                                         text = inlineTitle,
-                                        color = Color.White,
+                                        color = Color(0xFFFFFFFF),
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -2174,7 +2424,7 @@ fun MovieDetailScreen(
                                     if (subtitleText.isNotBlank()) {
                                         Text(
                                             text = subtitleText,
-                                            color = Color.White.copy(alpha = 0.7f),
+                                            color = Color(0xFFFFFFFF).copy(alpha = 0.7f),
                                             fontSize = 11.sp,
                                             maxLines = 1
                                         )
@@ -2182,9 +2432,38 @@ fun MovieDetailScreen(
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (hasNext) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier
+                                                .clickable { requestNext() }
+                                                .testTag("detail_inline_next_button")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.SkipNext,
+                                                    contentDescription = "Play next",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = "Next",
+                                                    color = Color.White,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                    }
                                     Text(
                                         text = "${formatDetailTime(current)} / ${formatDetailTime(duration)}",
-                                        color = Color.White.copy(alpha = 0.85f),
+                                        color = Color(0xFFFFFFFF).copy(alpha = 0.85f),
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -2229,9 +2508,39 @@ fun MovieDetailScreen(
             }
         }
 
+            // Unlock button: the only control while locked, briefly on tap.
+            AnimatedVisibility(
+                visible = isLocked && showUnlockIcon && !isInPip,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(250)),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = if (isFullscreen) 16.dp else 10.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        isLocked = false
+                        showUnlockIcon = false
+                        showPlayerControls = true
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .testTag("detail_unlock_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LockOpen,
+                        contentDescription = "Unlock screen",
+                        tint = Color.White,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
             // Live Subtitle Style Customizer Drawer + Left Preview (shown on top of gesture layer in fullscreen)
             SubtitleCustomizerOverlay(
-                visible = showInlineSubtitleCustomizer &&
+                visible = !isLocked && !isInPip && showInlineSubtitleCustomizer &&
                     isFullscreen &&
                     resolvedInlineSubtitleUri.isNotBlank() &&
                     !showInlineResumePrompt &&
@@ -2275,7 +2584,56 @@ fun MovieDetailScreen(
                 }
             )
         }
+
+        // Confirm before switching away mid-movie (>10% and <90% watched).
+        if (showNextConfirm && hasNext) {
+            AlertDialog(
+                onDismissRequest = { showNextConfirm = false },
+                title = {
+                    Text(
+                        text = "Play next?",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "You are still watching this. Play $nextLabel now?",
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { playNextNow() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier.testTag("detail_next_confirm_button")
+                    ) {
+                        Text(text = "Play next", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNextConfirm = false }) {
+                        Text(text = "Keep watching", color = Color.White)
+                    }
+                },
+                containerColor = Color(0xFF141414)
+            )
+        }
     }
+}
+
+private fun detailPipParams(autoEnter: Boolean): PictureInPictureParams {
+    val builder = PictureInPictureParams.Builder()
+        .setAspectRatio(Rational(16, 9))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        builder.setAutoEnterEnabled(autoEnter)
+    }
+    return builder.build()
 }
 
 private fun formatDetailTime(millis: Long): String {
@@ -2379,7 +2737,7 @@ fun AnimatedNavyGlassFullscreenButton(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.White.copy(alpha = whiteHoverAlpha))
+                    .background(Color(0xFFFFFFFF).copy(alpha = whiteHoverAlpha))
             )
         }
 
@@ -2387,7 +2745,7 @@ fun AnimatedNavyGlassFullscreenButton(
         Icon(
             imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
             contentDescription = if (isFullscreen) "Exit Fullscreen" else "Expand Fullscreen",
-            tint = Color.White,
+            tint = Color(0xFFFFFFFF),
             modifier = Modifier
                 .size(24.dp)
                 .graphicsLayer {
@@ -2482,7 +2840,7 @@ fun TabbedDropdownEpisodeSelector(
                     Surface(
                         color = SurfaceElevated,
                         shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.12f)),
                         modifier = Modifier
                             .clickable { isSeasonDropdownExpanded = true }
                             .testTag("season_dropdown_trigger")
@@ -2571,7 +2929,7 @@ fun TabbedDropdownEpisodeSelector(
                                 Icon(
                                     imageVector = Icons.Default.PlayArrow,
                                     contentDescription = "Playing",
-                                    tint = Color.White,
+                                    tint = Color(0xFFFFFFFF),
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -2622,7 +2980,7 @@ fun TabbedDropdownEpisodeSelector(
                         Icon(
                             imageVector = if (isEpisodeDropdownExpanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
                             contentDescription = "Dropdown Menu",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -2699,12 +3057,12 @@ fun TabbedDropdownEpisodeSelector(
                                         Spacer(modifier = Modifier.width(6.dp))
                                     } else if (isEpCached) {
                                         Surface(
-                                            color = Color(0xFF4CAF50).copy(alpha = 0.2f),
+                                            color = Color(0xFF2E2E2E).copy(alpha = 0.2f),
                                             shape = RoundedCornerShape(4.dp)
                                         ) {
                                             Text(
                                                 text = "✓ CACHED",
-                                                color = Color(0xFF4CAF50),
+                                                color = Color(0xFF2E2E2E),
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -2719,7 +3077,7 @@ fun TabbedDropdownEpisodeSelector(
                                         ) {
                                             Text(
                                                 text = "PLAYING",
-                                                color = Color.White,
+                                                color = Color(0xFFFFFFFF),
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -2765,13 +3123,13 @@ fun TabbedDropdownEpisodeSelector(
                     color = if (isSelected) CinematicRed else SurfaceElevated,
                     shape = RoundedCornerShape(10.dp),
                     border = if (isSelected) {
-                        BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f))
+                        BorderStroke(1.5.dp, Color(0xFFFFFFFF).copy(alpha = 0.85f))
                     } else if (isEpDownloading) {
                         BorderStroke(1.dp, CinematicRed)
                     } else if (isEpCached) {
-                        BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.5f))
+                        BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.5f))
                     } else {
-                        BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                        BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.08f))
                     },
                     modifier = Modifier
                         .clickable {
@@ -2786,7 +3144,7 @@ fun TabbedDropdownEpisodeSelector(
                         Icon(
                             imageVector = if (isSelected) Icons.Default.PlayArrow else Icons.Default.VideoLibrary,
                             contentDescription = null,
-                            tint = if (isSelected) Color.White else if (isEpDownloading) CinematicRed else TextSecondary,
+                            tint = if (isSelected) Color(0xFFFFFFFF) else if (isEpDownloading) CinematicRed else TextSecondary,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -2798,14 +3156,14 @@ fun TabbedDropdownEpisodeSelector(
                             } else {
                                 "Ep ${ep.episodeNumber}"
                             },
-                            color = if (isSelected) Color.White else if (isEpDownloading) CinematicRed else if (isEpCached) Color(0xFF4CAF50) else TextPrimary,
+                            color = if (isSelected) Color(0xFFFFFFFF) else if (isEpDownloading) CinematicRed else if (isEpCached) Color(0xFF2E2E2E) else TextPrimary,
                             fontSize = 13.sp,
                             fontWeight = if (isSelected || isEpDownloading) FontWeight.Bold else FontWeight.Medium
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "${ep.durationMinutes}m",
-                            color = if (isSelected) Color.White.copy(alpha = 0.8f) else TextSecondary,
+                            color = if (isSelected) Color(0xFFFFFFFF).copy(alpha = 0.8f) else TextSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -2872,8 +3230,8 @@ fun EpisodeBoxCard(
             when {
                 isSelected -> CinematicRed
                 isDownloading -> CinematicRed.copy(alpha = 0.6f)
-                isCompleted -> Color(0xFF4CAF50).copy(alpha = 0.5f)
-                else -> Color.White.copy(alpha = 0.08f)
+                isCompleted -> Color(0xFF2E2E2E).copy(alpha = 0.5f)
+                else -> Color(0xFFFFFFFF).copy(alpha = 0.08f)
             }
         ),
         modifier = modifier
@@ -2888,11 +3246,11 @@ fun EpisodeBoxCard(
             ) {
                 // Little box card with number episode
                 Surface(
-                    color = if (isSelected) CinematicRed else if (isCompleted) Color(0xFF1B5E20) else SurfaceElevated,
+                    color = if (isSelected) CinematicRed else if (isCompleted) Color(0xFF161616) else SurfaceElevated,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (isSelected) CinematicRed else if (isCompleted) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.12f)
+                        if (isSelected) CinematicRed else if (isCompleted) Color(0xFF2E2E2E) else Color(0xFFFFFFFF).copy(alpha = 0.12f)
                     ),
                     modifier = Modifier.size(46.dp)
                 ) {
@@ -2903,13 +3261,13 @@ fun EpisodeBoxCard(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = "EP",
-                                color = if (isSelected || isCompleted) Color.White.copy(alpha = 0.7f) else TextSecondary,
+                                color = if (isSelected || isCompleted) Color(0xFFFFFFFF).copy(alpha = 0.7f) else TextSecondary,
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = "${episode.episodeNumber}",
-                                color = if (isSelected || isCompleted) Color.White else TextPrimary,
+                                color = if (isSelected || isCompleted) Color(0xFFFFFFFF) else TextPrimary,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -2939,12 +3297,12 @@ fun EpisodeBoxCard(
                         if (isCompleted) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
-                                color = Color(0xFF4CAF50).copy(alpha = 0.18f),
+                                color = Color(0xFF2E2E2E).copy(alpha = 0.18f),
                                 shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text(
                                     text = "Offline Ready",
-                                    color = Color(0xFF81C784),
+                                    color = Color(0xFFC9C9C9),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -3019,7 +3377,7 @@ fun EpisodeBoxCard(
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = "Downloaded Offline",
-                                tint = Color(0xFF4CAF50),
+                                tint = Color(0xFF2E2E2E),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -3044,7 +3402,7 @@ fun EpisodeBoxCard(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play Episode",
-                            tint = if (isSelected) CinematicRed else Color.White,
+                            tint = if (isSelected) CinematicRed else Color(0xFFFFFFFF),
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -3175,7 +3533,7 @@ fun MovieEpisodesSection(
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (isSelected) CinematicRed else Color.White.copy(alpha = 0.08f)
+                        color = if (isSelected) CinematicRed else Color(0xFFFFFFFF).copy(alpha = 0.08f)
                     ),
                     modifier = Modifier
                         .clickable { selectedSeason = season }
@@ -3291,7 +3649,7 @@ fun MovieEpisodesSection(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                color = Color(0xFF00C853), // MovieBox green download accent
+                color = Color(0xFF8A8A8A), // MovieBox green download accent
                 shape = RoundedCornerShape(24.dp),
                 shadowElevation = 6.dp,
                 modifier = Modifier
@@ -3315,13 +3673,13 @@ fun MovieEpisodesSection(
                     Icon(
                         imageVector = Icons.Default.Download,
                         contentDescription = "Download Season",
-                        tint = Color.White,
+                        tint = Color(0xFFFFFFFF),
                         modifier = Modifier.size(19.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (seasonHasUndownloaded) "Download Season $selectedSeason" else "Season $selectedSeason Downloaded",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -3391,7 +3749,7 @@ fun MovieBoxEpisodeGridCard(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(
             width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) CinematicRed else Color.White.copy(alpha = 0.08f)
+            color = if (isSelected) CinematicRed else Color(0xFFFFFFFF).copy(alpha = 0.08f)
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -3413,7 +3771,7 @@ fun MovieBoxEpisodeGridCard(
             ) {
                 Text(
                     text = codeText,
-                    color = if (isSelected) CinematicRed else Color.White,
+                    color = if (isSelected) CinematicRed else Color(0xFFFFFFFF),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -3433,13 +3791,13 @@ fun MovieBoxEpisodeGridCard(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(
-                                    color = Color(0xFF00E676),
+                                    color = Color(0xFFC9C9C9),
                                     strokeWidth = 2.dp,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = "$pct",
-                                    color = Color(0xFF00E676),
+                                    color = Color(0xFFC9C9C9),
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -3449,7 +3807,7 @@ fun MovieBoxEpisodeGridCard(
                             Icon(
                                 imageVector = Icons.Default.CheckCircle,
                                 contentDescription = "Downloaded",
-                                tint = Color(0xFF00E676),
+                                tint = Color(0xFFC9C9C9),
                                 modifier = Modifier.size(19.dp)
                             )
                         }
@@ -3461,7 +3819,7 @@ fun MovieBoxEpisodeGridCard(
                                 Icon(
                                     imageVector = Icons.Default.Download,
                                     contentDescription = "Download Episode",
-                                    tint = Color(0xFF00E676),
+                                    tint = Color(0xFFC9C9C9),
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -3498,7 +3856,7 @@ fun AllEpisodesCard(
     Surface(
         color = SurfaceDark,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+        border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.08f)),
         modifier = modifier
             .fillMaxWidth()
             .height(96.dp)
@@ -3515,7 +3873,7 @@ fun AllEpisodesCard(
             ) {
                 Text(
                     text = "All Episodes",
-                    color = Color.White,
+                    color = Color(0xFFFFFFFF),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -3546,7 +3904,7 @@ fun AllEpisodesDialog(
         Surface(
             color = ObsidianBlack,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.12f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
@@ -3565,7 +3923,7 @@ fun AllEpisodesDialog(
                     Column {
                         Text(
                             text = movie.title,
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -3582,7 +3940,7 @@ fun AllEpisodesDialog(
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = Color.White
+                            tint = Color(0xFFFFFFFF)
                         )
                     }
                 }
@@ -3608,7 +3966,7 @@ fun AllEpisodesDialog(
                         Surface(
                             color = if (isSelected) SurfaceElevated else SurfaceDark,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (isSelected) CinematicRed else Color.White.copy(alpha = 0.06f)),
+                            border = BorderStroke(1.dp, if (isSelected) CinematicRed else Color(0xFFFFFFFF).copy(alpha = 0.06f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onPlayEpisode(ep) }
@@ -3623,7 +3981,7 @@ fun AllEpisodesDialog(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = "S${ep.seasonNumber.toString().padStart(2, '0')} E${ep.episodeNumber.toString().padStart(2, '0')}: ${ep.title}",
-                                        color = if (isSelected) CinematicRed else Color.White,
+                                        color = if (isSelected) CinematicRed else Color(0xFFFFFFFF),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -3641,7 +3999,7 @@ fun AllEpisodesDialog(
                                     when {
                                         isDownloading -> {
                                             CircularProgressIndicator(
-                                                color = Color(0xFF00E676),
+                                                color = Color(0xFFC9C9C9),
                                                 strokeWidth = 2.dp,
                                                 modifier = Modifier.size(20.dp)
                                             )
@@ -3650,7 +4008,7 @@ fun AllEpisodesDialog(
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = "Downloaded",
-                                                tint = Color(0xFF00E676),
+                                                tint = Color(0xFFC9C9C9),
                                                 modifier = Modifier.size(22.dp)
                                             )
                                         }
@@ -3662,7 +4020,7 @@ fun AllEpisodesDialog(
                                                 Icon(
                                                     imageVector = Icons.Default.Download,
                                                     contentDescription = "Download",
-                                                    tint = Color(0xFF00E676),
+                                                    tint = Color(0xFFC9C9C9),
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -3703,8 +4061,8 @@ fun EpisodeCarouselThumbnailCard(
         border = when {
             isSelected -> BorderStroke(1.5.dp, CinematicRed)
             isDownloading -> BorderStroke(1.dp, CinematicRed.copy(alpha = 0.6f))
-            isCompleted -> BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.5f))
-            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+            isCompleted -> BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.5f))
+            else -> BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.08f))
         },
         modifier = modifier
             .width(140.dp)
@@ -3777,7 +4135,7 @@ fun EpisodeCarouselThumbnailCard(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(14.dp)
                         )
                     }
@@ -3793,7 +4151,7 @@ fun EpisodeCarouselThumbnailCard(
                 ) {
                     Text(
                         text = "EP ${episode.episodeNumber}",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -3810,7 +4168,7 @@ fun EpisodeCarouselThumbnailCard(
                 ) {
                     Text(
                         text = "${episode.durationMinutes}m",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
@@ -3878,8 +4236,8 @@ fun EpisodeGridCard(
         border = when {
             isSelected -> BorderStroke(1.8.dp, CinematicRed)
             isDownloading -> BorderStroke(1.2.dp, CinematicRed.copy(alpha = 0.65f))
-            isCompleted -> BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.45f))
-            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+            isCompleted -> BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.45f))
+            else -> BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.08f))
         },
         shadowElevation = if (isSelected) 6.dp else 2.dp,
         modifier = modifier
@@ -3951,14 +4309,14 @@ fun EpisodeGridCard(
                 Surface(
                     color = if (isSelected) CinematicRed else Color.Black.copy(alpha = 0.65f),
                     shape = CircleShape,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+                    border = BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.3f)),
                     modifier = Modifier.size(36.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play Episode",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -3968,14 +4326,14 @@ fun EpisodeGridCard(
                 Surface(
                     color = if (isSelected) CinematicRed else Color.Black.copy(alpha = 0.85f),
                     shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(0.8.dp, if (isSelected) Color.White.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.15f)),
+                    border = BorderStroke(0.8.dp, if (isSelected) Color(0xFFFFFFFF).copy(alpha = 0.5f) else Color(0xFFFFFFFF).copy(alpha = 0.15f)),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
                 ) {
                     Text(
                         text = "EP ${episode.episodeNumber}",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp)
@@ -3993,7 +4351,7 @@ fun EpisodeGridCard(
                     ) {
                         Text(
                             text = "$progressPercent% ⬇",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
@@ -4001,7 +4359,7 @@ fun EpisodeGridCard(
                     }
                 } else if (isCompleted) {
                     Surface(
-                        color = Color(0xFF4CAF50).copy(alpha = 0.9f),
+                        color = Color(0xFF2E2E2E).copy(alpha = 0.9f),
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -4009,7 +4367,7 @@ fun EpisodeGridCard(
                     ) {
                         Text(
                             text = "✓ CACHED",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
@@ -4025,7 +4383,7 @@ fun EpisodeGridCard(
                     ) {
                         Text(
                             text = "PLAYING",
-                            color = Color.White,
+                            color = Color(0xFFFFFFFF),
                             fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.5.dp)
@@ -4043,7 +4401,7 @@ fun EpisodeGridCard(
                 ) {
                     Text(
                         text = "${episode.durationMinutes} min",
-                        color = Color.White,
+                        color = Color(0xFFFFFFFF),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -4116,13 +4474,13 @@ fun EpisodeGridCard(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = if (isSelected) Color.White else CinematicRed,
+                            tint = if (isSelected) Color(0xFFFFFFFF) else CinematicRed,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
                             text = if (isSelected) "Playing" else "Play",
-                            color = if (isSelected) Color.White else CinematicRed,
+                            color = if (isSelected) Color(0xFFFFFFFF) else CinematicRed,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -4153,7 +4511,7 @@ fun EpisodeGridCard(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Cached",
-                            tint = Color(0xFF4CAF50),
+                            tint = Color(0xFF2E2E2E),
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -4227,7 +4585,7 @@ fun EpisodeDetailCard(
         border = when {
             isSelected -> BorderStroke(1.5.dp, CinematicRed)
             isDownloading -> BorderStroke(1.dp, CinematicRed.copy(alpha = 0.5f))
-            else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.05f))
+            else -> BorderStroke(1.dp, Color(0xFFFFFFFF).copy(alpha = 0.05f))
         },
         modifier = modifier
             .fillMaxWidth()
@@ -4296,7 +4654,7 @@ fun EpisodeDetailCard(
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
                             contentDescription = "Play Episode",
-                            tint = Color.White,
+                            tint = Color(0xFFFFFFFF),
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -4351,13 +4709,13 @@ fun EpisodeDetailCard(
                         } else if (isCompleted) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
-                                color = Color(0xFF4CAF50).copy(alpha = 0.18f),
+                                color = Color(0xFF2E2E2E).copy(alpha = 0.18f),
                                 shape = RoundedCornerShape(4.dp),
-                                border = BorderStroke(1.dp, Color(0xFF4CAF50).copy(alpha = 0.4f))
+                                border = BorderStroke(1.dp, Color(0xFF2E2E2E).copy(alpha = 0.4f))
                             ) {
                                 Text(
                                     text = "CACHED",
-                                    color = Color(0xFF4CAF50),
+                                    color = Color(0xFF2E2E2E),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
@@ -4371,7 +4729,7 @@ fun EpisodeDetailCard(
                             ) {
                                 Text(
                                     text = "PLAYING",
-                                    color = Color.White,
+                                    color = Color(0xFFFFFFFF),
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -4409,7 +4767,7 @@ fun EpisodeDetailCard(
                         Icon(
                             imageVector = Icons.Default.CheckCircle,
                             contentDescription = "Cached Locally",
-                            tint = Color(0xFF4CAF50),
+                            tint = Color(0xFF2E2E2E),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -4497,13 +4855,13 @@ fun EpisodeDetailCard(
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = null,
-                        tint = Color(0xFF4CAF50),
+                        tint = Color(0xFF2E2E2E),
                         modifier = Modifier.size(12.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = "Available offline • ${formatBytes(totalBytes)}",
-                        color = Color(0xFF4CAF50),
+                        color = Color(0xFF2E2E2E),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )

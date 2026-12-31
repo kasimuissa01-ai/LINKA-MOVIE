@@ -123,7 +123,7 @@ fun DailyMovieRecommendationPopup(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
                             AmberGold,
-                            Color(0xFFFFB300),
+                            Color(0xFFC9C9C9),
                             CinematicRed
                         )
                     ),
@@ -137,7 +137,7 @@ fun DailyMovieRecommendationPopup(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF221A12),
+                                Color(0xFF0A0A0A),
                                 SurfaceDark
                             )
                         )
@@ -268,7 +268,7 @@ fun DailyMovieRecommendationPopup(
                         onClick = { onPlayClick(movie) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CinematicRed,
-                            contentColor = Color.White
+                            contentColor = Color(0xFFFFFFFF)
                         ),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
