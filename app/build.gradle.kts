@@ -17,8 +17,8 @@ android {
     applicationId = "com.movieroom.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 3
-    versionName = (project.findProperty("versionName") as? String) ?: "1.1.1"
+    versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 4
+    versionName = (project.findProperty("versionName") as? String) ?: "1.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

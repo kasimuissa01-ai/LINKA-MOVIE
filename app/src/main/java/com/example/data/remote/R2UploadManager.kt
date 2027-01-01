@@ -4,9 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import com.example.data.local.AdminSessionManager
 import com.example.util.R2UrlUtils
-import com.google.firebase.auth.FirebaseAuth
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -116,13 +115,66 @@ class R2UploadManager(
 
     fun getServiceUrl(): String = serviceUrl
 
-    private suspend fun authHeader(): String {
-        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
-            ?: throw IOException("Admin login required for upload. Sign in as admin and retry.")
-        val token = user.getIdToken(false).await().token
-            ?: throw IOException("Could not get admin token")
+    /**
+     * Authorization header for the Render upload endpoints: the admin session
+     * token obtained from [verifyAdminCode]. Uploads are admin-code only;
+     * Firebase/anonymous user auth is not used here.
+     */
+    private fun authHeader(): String {
+        val token = AdminSessionManager.cachedToken()
+            ?: throw IOException(
+                "Admin upload locked. Open Admin Studio, enter the admin code to unlock uploads, then retry."
+            )
         return "Bearer $token"
     }
+
+    /**
+     * Verifies the admin code with the Render service (POST /admin/verify)
+     * and stores the returned session token (valid 4 hours) in prefs via
+     * [AdminSessionManager]. Returns the session expiry time in epoch ms.
+     * Throws [IOException] with the server's message on a wrong code,
+     * rate limiting, or a network failure.
+     */
+    suspend fun verifyAdminCode(context: Context, code: String): Long =
+        withContext(Dispatchers.IO) {
+            val endpoint = "${serviceUrl.trimEnd('/')}/admin/verify"
+            val payload = JSONObject().apply { put("code", code) }
+
+            val request = Request.Builder()
+                .url(endpoint)
+                .post(
+                    RequestBody.create(
+                        "application/json; charset=utf-8".toMediaTypeOrNull(),
+                        payload.toString()
+                    )
+                )
+                .build()
+
+            okHttpClient.newCall(request).execute().use { response ->
+                val bodyString = response.body?.string() ?: ""
+                if (!response.isSuccessful) {
+                    val serverMessage = runCatching {
+                        JSONObject(bodyString).optString("error")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    throw IOException(
+                        serverMessage
+                            ?: "Admin code verification failed (HTTP ${response.code})"
+                    )
+                }
+
+                val json = JSONObject(bodyString)
+                val token = json.optString("token")
+                if (token.isBlank()) {
+                    throw IOException("Admin verification returned no session token")
+                }
+                val expiresAtMs = json.optLong("expiresAt", 0L).takeIf { it > 0L }
+                    ?: (System.currentTimeMillis() +
+                        json.optLong("expiresIn", 4L * 60L * 60L) * 1000L)
+
+                AdminSessionManager.save(context, token, expiresAtMs)
+                expiresAtMs
+            }
+        }
 
 
     /**
@@ -216,6 +268,7 @@ class R2UploadManager(
         okHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string() ?: ""
+                if (response.code == 401) AdminSessionManager.invalidateCached()
                 throw IOException("Render /create failed with HTTP ${response.code}: $errorBody")
             }
 
@@ -386,6 +439,7 @@ class R2UploadManager(
         okHttpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errorBody = response.body?.string() ?: ""
+                if (response.code == 401) AdminSessionManager.invalidateCached()
                 throw IOException("Render /complete failed with HTTP ${response.code}: $errorBody")
             }
 
@@ -451,6 +505,7 @@ class R2UploadManager(
         customFilename: String? = null,
         onProgress: ((progressPercent: Int, statusMessage: String) -> Unit)? = null
     ): CompleteUploadResult = withContext(Dispatchers.IO) {
+        AdminSessionManager.load(context)
         val fileInfo = resolveFileInfo(
             context = context,
             uri = uri,
@@ -584,6 +639,7 @@ class R2UploadManager(
         uri: Uri,
         customFilename: String? = null
     ): String = withContext(Dispatchers.IO) {
+        AdminSessionManager.load(context)
         val fileInfo = resolveFileInfo(
             context = context,
             uri = uri,
@@ -656,6 +712,7 @@ class R2UploadManager(
         uri: Uri,
         customFilename: String? = null
     ): String = withContext(Dispatchers.IO) {
+        AdminSessionManager.load(context)
         val rawBytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrNull() ?: run {

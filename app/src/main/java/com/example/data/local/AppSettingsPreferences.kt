@@ -2,13 +2,15 @@ package com.example.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** User settings shown in Profile, persisted on this device only. */
 data class AppSettings(
-    val wifiOnlyDownloads: Boolean = true,
+    val wifiOnlyDownloads: Boolean = false,
     val autoplayNext: Boolean = true,
     val notifications: Boolean = true
 )
@@ -18,9 +20,11 @@ data class AppSettings(
  * [GenrePreferenceManager]) so toggles survive process death and are read
  * back on launch. No network, no new tables.
  *
- * Note: this stores the user's choices. Enforcement points (download worker,
- * player autoplay, notification posting) live outside this bundle and must
- * read from here to act on them.
+ * Enforcement points read from here: episode downloads use an UNMETERED
+ * WorkManager constraint when [AppSettings.wifiOnlyDownloads] is on, movie
+ * downloads check [isOnWifiOrEthernet] before using the network, the player
+ * checks [AppSettings.autoplayNext] before auto-advancing, and non-essential
+ * notifications check [AppSettings.notifications] before posting.
  */
 class AppSettingsPreferences private constructor(context: Context) {
 
@@ -38,6 +42,27 @@ class AppSettingsPreferences private constructor(context: Context) {
                 instance ?: AppSettingsPreferences(context.applicationContext).also { instance = it }
             }
         }
+
+        /**
+         * True when an internet-capable Wi-Fi (or wired ethernet) network is
+         * available. Checks all networks so a VPN over Wi-Fi still counts.
+         * On any error returns false, so Wi-Fi-only downloads fail closed.
+         */
+        fun isOnWifiOrEthernet(context: Context): Boolean {
+            return try {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return false
+                cm.allNetworks.any { network ->
+                    val caps = cm.getNetworkCapabilities(network)
+                    caps != null &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     private val prefs: SharedPreferences =
@@ -47,7 +72,7 @@ class AppSettingsPreferences private constructor(context: Context) {
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     private fun load(): AppSettings = AppSettings(
-        wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, true),
+        wifiOnlyDownloads = prefs.getBoolean(KEY_WIFI_ONLY_DOWNLOADS, false),
         autoplayNext = prefs.getBoolean(KEY_AUTOPLAY_NEXT, true),
         notifications = prefs.getBoolean(KEY_NOTIFICATIONS, true)
     )

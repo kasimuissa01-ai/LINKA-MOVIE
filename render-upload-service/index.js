@@ -1,5 +1,6 @@
 const express = require("express");
 const cors = require("cors");
+const crypto = require("crypto");
 const {
   S3Client,
   CreateMultipartUploadCommand,
@@ -13,8 +14,12 @@ require("dotenv").config();
 
 const app = express();
 
+// Render sits behind one proxy hop; needed so req.ip is the real client IP
+// for the /admin/verify rate limit instead of the shared proxy address.
+app.set("trust proxy", 1);
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
 const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID;
 const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID;
@@ -38,6 +43,140 @@ const s3 = new S3Client({
   },
 });
 
+/**
+ * Admin-code upload auth.
+ *
+ * POST /admin/verify { code } checks the code against ADMIN_UPLOAD_CODE and,
+ * on success, returns a short-lived HMAC-signed session token. The upload
+ * endpoints (/create, /complete, /abort, /list) require that token as
+ * "Authorization: Bearer <token>". No Firebase / user auth is involved;
+ * anonymous app use is unaffected (it never calls these endpoints).
+ *
+ * Env:
+ *   ADMIN_UPLOAD_CODE     (required) the admin code entered in the app.
+ *   ADMIN_SESSION_SECRET  (optional) signing secret for session tokens.
+ *                         Falls back to ADMIN_UPLOAD_CODE when unset, so
+ *                         rotating the code also invalidates old sessions.
+ */
+const ADMIN_UPLOAD_CODE = process.env.ADMIN_UPLOAD_CODE || "";
+const ADMIN_SESSION_SECRET = process.env.ADMIN_SESSION_SECRET || ADMIN_UPLOAD_CODE;
+const ADMIN_SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+const VERIFY_MAX_FAILURES = 5;
+const VERIFY_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+
+if (!ADMIN_UPLOAD_CODE) {
+  console.warn(
+    "⚠️ Warning: ADMIN_UPLOAD_CODE is not set. Upload endpoints will refuse all requests (503) until it is configured."
+  );
+}
+
+// Constant-time string comparison that also hides length differences.
+function timingSafeStringEqual(a, b) {
+  const hashA = crypto.createHash("sha256").update(String(a)).digest();
+  const hashB = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function signAdminSession(nowMs) {
+  const payload = {
+    sub: "admin",
+    iat: nowMs,
+    exp: nowMs + ADMIN_SESSION_TTL_MS,
+  };
+  const payloadPart = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto
+    .createHmac("sha256", ADMIN_SESSION_SECRET)
+    .update(payloadPart)
+    .digest("base64url");
+  return { token: `${payloadPart}.${signature}`, expiresAt: payload.exp };
+}
+
+function isValidAdminSession(token, nowMs) {
+  if (!token || typeof token !== "string") return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payloadPart, signature] = parts;
+  const expected = crypto
+    .createHmac("sha256", ADMIN_SESSION_SECRET)
+    .update(payloadPart)
+    .digest("base64url");
+  if (!timingSafeStringEqual(signature, expected)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadPart, "base64url").toString("utf8"));
+    return payload.sub === "admin" && typeof payload.exp === "number" && payload.exp > nowMs;
+  } catch {
+    return false;
+  }
+}
+
+// Failed /admin/verify attempts per IP: ip -> { count, resetAt }.
+const verifyFailures = new Map();
+
+function pruneVerifyFailures(nowMs) {
+  if (verifyFailures.size < 10000) return;
+  for (const [ip, entry] of verifyFailures) {
+    if (entry.resetAt <= nowMs) verifyFailures.delete(ip);
+  }
+}
+
+app.post("/admin/verify", (req, res) => {
+  if (!ADMIN_UPLOAD_CODE) {
+    return res.status(503).json({ error: "Admin upload auth is not configured on the server" });
+  }
+
+  const nowMs = Date.now();
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  pruneVerifyFailures(nowMs);
+
+  const existing = verifyFailures.get(ip);
+  if (existing && existing.resetAt > nowMs && existing.count >= VERIFY_MAX_FAILURES) {
+    const retryAfterSeconds = Math.ceil((existing.resetAt - nowMs) / 1000);
+    res.set("Retry-After", String(retryAfterSeconds));
+    return res.status(429).json({
+      error: "Too many failed admin code attempts. Try again later.",
+      retryAfterSeconds,
+    });
+  }
+
+  const code = req.body?.code;
+  const ok =
+    typeof code === "string" && code.length > 0 && timingSafeStringEqual(code, ADMIN_UPLOAD_CODE);
+
+  if (!ok) {
+    const entry =
+      existing && existing.resetAt > nowMs
+        ? existing
+        : { count: 0, resetAt: nowMs + VERIFY_WINDOW_MS };
+    entry.count += 1;
+    verifyFailures.set(ip, entry);
+    return res.status(401).json({ error: "Incorrect admin code" });
+  }
+
+  verifyFailures.delete(ip);
+  const { token, expiresAt } = signAdminSession(nowMs);
+  res.json({
+    success: true,
+    token,
+    expiresAt,
+    expiresIn: Math.floor(ADMIN_SESSION_TTL_MS / 1000),
+  });
+});
+
+// Middleware protecting the upload endpoints with the admin session token.
+function requireAdmin(req, res, next) {
+  if (!ADMIN_UPLOAD_CODE) {
+    return res.status(503).json({ error: "Admin upload auth is not configured on the server" });
+  }
+  const header = req.get("authorization") || "";
+  const token = header.startsWith("Bearer ") ? header.slice("Bearer ".length).trim() : "";
+  if (!isValidAdminSession(token, Date.now())) {
+    return res.status(401).json({
+      error: "Admin session required. Unlock uploads with the admin code and retry.",
+    });
+  }
+  next();
+}
+
 // Health check endpoint
 app.get("/", (req, res) => {
   res.json({
@@ -53,7 +192,7 @@ app.get("/", (req, res) => {
  * Body: { filename, contentType, fileSize }
  * Returns: { uploadId, key, partSize, partCount, parts: [{ partNumber, url }] }
  */
-app.post("/create", async (req, res) => {
+app.post("/create", requireAdmin, async (req, res) => {
   try {
     const { filename, contentType, fileSize } = req.body;
     if (!filename || !fileSize) {
@@ -115,7 +254,7 @@ app.post("/create", async (req, res) => {
  * Body: { key, uploadId, parts / etags: [{ partNumber, etag }] }
  * Returns: { success: true, key, url }
  */
-app.post("/complete", async (req, res) => {
+app.post("/complete", requireAdmin, async (req, res) => {
   try {
     const { key, uploadId, parts, etags } = req.body;
     const partsList = parts || etags;
@@ -167,7 +306,7 @@ app.post("/complete", async (req, res) => {
  * Body: { key, uploadId }
  * Returns: { success: true, message }
  */
-app.post("/abort", async (req, res) => {
+app.post("/abort", requireAdmin, async (req, res) => {
   try {
     const { key, uploadId } = req.body;
     if (!key || !uploadId) {
@@ -198,7 +337,7 @@ app.post("/abort", async (req, res) => {
  * Query: prefix (optional, e.g. "videos/" or "covers/")
  * Returns: { objects: [{ key, size, lastModified }] }
  */
-app.get("/list", async (req, res) => {
+app.get("/list", requireAdmin, async (req, res) => {
   try {
     const prefix = req.query.prefix || "";
     const listCommand = new ListObjectsV2Command({

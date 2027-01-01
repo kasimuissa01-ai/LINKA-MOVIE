@@ -2,6 +2,8 @@ package com.example.data.download
 
 import android.content.Context
 import android.util.Log
+import com.example.data.analytics.AppAnalyticsManager
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.local.DownloadDao
 import com.example.data.local.DownloadEntity
 import com.example.data.local.MovieDao
@@ -19,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -387,6 +391,8 @@ class OfflineDownloadManager(
                         lastVerifiedAt = System.currentTimeMillis()
                     )
                     downloadDao.insertOrUpdate(completedEntity)
+                    AppAnalyticsManager.getInstance(context)
+                        .trackDownloadCompleted(movie.id, episode?.id, fileSize, "local_copy")
                     syncSubtitleSidecar(movie, episode, effectiveUid)
                     OfflineDownloadService.updateProgress(
                         context = context,
@@ -406,6 +412,40 @@ class OfflineDownloadManager(
         // Clean corrupt/tiny temp files (< 1KB) left by previous broken attempts
         if (tempFile.exists() && tempFile.length() < 1024L) {
             runCatching { tempFile.delete() }
+        }
+
+        // Wi-Fi-only setting: do not use mobile data for the network download.
+        // Already-downloaded and local-copy paths above need no network and
+        // have already returned. Park as PAUSED (bytes kept) so the user can
+        // retry on Wi-Fi or turn the setting off in Profile.
+        if (AppSettingsPreferences.getInstance(context).settings.value.wifiOnlyDownloads &&
+            !AppSettingsPreferences.isOnWifiOrEthernet(context)
+        ) {
+            val parkedBytes = if (tempFile.exists()) tempFile.length() else 0L
+            val parkedSizeMb = episode?.fileSizeMb ?: movie.fileSizeMb
+            val parkedTotal = if (parkedSizeMb > 0) parkedSizeMb * 1024L * 1024L else 50L * 1024L * 1024L
+            downloadDao.insertOrUpdate(
+                DownloadEntity(
+                    id = downloadId,
+                    movieId = movie.id,
+                    movieTitle = movie.title,
+                    coverUrl = movie.coverUrl,
+                    localFilePath = finalFile.absolutePath,
+                    progress = (parkedBytes.toFloat() / parkedTotal).coerceIn(0f, 0.99f),
+                    status = DownloadStatus.PAUSED.name,
+                    downloadedBytes = parkedBytes,
+                    totalBytes = parkedTotal,
+                    episodeId = episode?.id,
+                    episodeTitle = episode?.title,
+                    seasonNumber = episode?.seasonNumber,
+                    episodeNumber = episode?.episodeNumber,
+                    userId = effectiveUid
+                )
+            )
+            Log.d(TAG, "Wi-Fi-only is on and no Wi-Fi: parked download as PAUSED for $displayTitle")
+            activeDownloadJobs.remove(downloadId)
+            checkAndStopForegroundService()
+            return@withContext
         }
 
         // Initialize or update Room record
@@ -514,6 +554,8 @@ class OfflineDownloadManager(
                 localPath = finalFile.absolutePath
             )
             syncSubtitleSidecar(movie, episode, effectiveUid)
+            AppAnalyticsManager.getInstance(context)
+                .trackDownloadCompleted(movie.id, episode?.id, finalBytes, "network")
             OfflineDownloadService.updateProgress(
                 context = context,
                 movieId = movie.id,
@@ -536,6 +578,14 @@ class OfflineDownloadManager(
                 status = DownloadStatus.FAILED.name,
                 bytes = currentBytes
             )
+            // A user pause/cancel cancels this job; that is not a failure.
+            if (currentCoroutineContext().isActive) {
+                AppAnalyticsManager.getInstance(context).trackDownloadFailed(
+                    movie.id,
+                    episode?.id,
+                    if (candidates.isEmpty()) "no_source" else "download_error"
+                )
+            }
             OfflineDownloadService.updateProgress(
                 context = context,
                 movieId = movie.id,

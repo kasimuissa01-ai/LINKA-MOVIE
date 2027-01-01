@@ -29,6 +29,8 @@ The Android client uploads video parts directly to Cloudflare R2; video bytes ne
    - `R2_SECRET_ACCESS_KEY`: Your Cloudflare R2 Secret Access Key
    - `R2_BUCKET`: `stories` (or your bucket name)
    - `R2_PUBLIC_DOMAIN`: (optional) your public R2 domain or custom CDN domain
+   - `ADMIN_UPLOAD_CODE`: (required) admin code entered in the app to unlock uploads. Without it the upload endpoints refuse all requests (503).
+   - `ADMIN_SESSION_SECRET`: (optional) secret used to sign admin session tokens. Defaults to `ADMIN_UPLOAD_CODE`, so changing the code also invalidates existing sessions.
 
 ---
 
@@ -47,6 +49,8 @@ If you keep this folder inside your existing repository:
 ## API Endpoints
 
 - `GET /`: Health check
-- `POST /create`: Initiates multipart upload, returns presigned part URLs
-- `POST /complete`: Assembles uploaded parts with ETags
-- `POST /abort`: Cancels multipart upload session on R2
+- `POST /admin/verify`: Body `{ "code": "..." }`. Checks the admin code (rate-limited to 5 failed attempts per IP per 15 minutes) and returns a signed admin session token valid for 4 hours.
+- `POST /create`: Initiates multipart upload, returns presigned part URLs. Requires `Authorization: Bearer <admin session token>`.
+- `POST /complete`: Assembles uploaded parts with ETags. Requires the admin session token.
+- `POST /abort`: Cancels multipart upload session on R2. Requires the admin session token.
+- `GET /list`: Lists bucket objects. Requires the admin session token.

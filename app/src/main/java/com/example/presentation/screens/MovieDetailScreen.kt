@@ -648,7 +648,13 @@ fun MovieDetailScreen(
                     watchHistoryManager.clearPlaybackPosition(uid, m.id, ep?.id, commitNow = true)
 
                     val resolvedNextEp = EpisodePlaybackUtils.resolveNextEpisode(m, ep?.id)
-                    if (resolvedNextEp != null && lastEndedHandledKey != posKey) {
+                    // Autoplay-next setting off: stop at the end; manual Next still works.
+                    val autoplayNextEnabled = com.example.data.local.AppSettingsPreferences
+                        .getInstance(context).settings.value.autoplayNext
+                    if (!autoplayNextEnabled) {
+                        isPlaying = false
+                        isBuffering = false
+                    } else if (resolvedNextEp != null && lastEndedHandledKey != posKey) {
                         lastEndedHandledKey = posKey
                         val downloadsSnapshot = currentDownloads
                         coroutineScope.launch {

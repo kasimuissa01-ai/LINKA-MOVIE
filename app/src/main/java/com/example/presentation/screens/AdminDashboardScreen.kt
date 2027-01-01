@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -54,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,10 +64,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.local.AdminSessionManager
+import com.example.data.remote.R2UploadManager
 import com.example.domain.model.Movie
 import com.example.presentation.viewmodel.AdminViewModel
 import com.example.ui.theme.AmberGold
@@ -76,6 +82,7 @@ import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import kotlinx.coroutines.launch
 
 @Composable
 fun AdminDashboardScreen(
@@ -101,6 +108,16 @@ fun AdminDashboardScreen(
     var movieForCoverChange by remember { mutableStateOf<Movie?>(null) }
     var managingMovieEpisodes by remember { mutableStateOf<Movie?>(null) }
     var showManageAdminsDialog by remember { mutableStateOf(false) }
+
+    // Admin-code upload unlock (main admins only, see card below).
+    val coroutineScope = rememberCoroutineScope()
+    val r2UploadManager = remember { R2UploadManager() }
+    var adminCodeInput by remember { mutableStateOf("") }
+    var adminUploadUnlocked by remember {
+        mutableStateOf(AdminSessionManager.isUnlocked(context))
+    }
+    var isVerifyingAdminCode by remember { mutableStateOf(false) }
+    var adminCodeError by remember { mutableStateOf<String?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         adminViewModel.refreshMovies()
@@ -300,7 +317,17 @@ fun AdminDashboardScreen(
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = onAddMovieClick,
+                onClick = {
+                    // Refresh from prefs in case the session expired or the
+                    // server rejected it during a previous upload attempt.
+                    adminUploadUnlocked = AdminSessionManager.isUnlocked(context)
+                    if (isMainAdmin && !adminUploadUnlocked) {
+                        syncBannerMessage =
+                            "Enter the admin code above to unlock uploads first."
+                    } else {
+                        onAddMovieClick()
+                    }
+                },
                 containerColor = CinematicRed,
                 contentColor = Color(0xFFFFFFFF),
                 shape = RoundedCornerShape(16.dp),
@@ -355,6 +382,161 @@ fun AdminDashboardScreen(
                             )
                             TextButton(onClick = { syncBannerMessage = null }) {
                                 Text("OK", color = Color(0xFFFFFFFF), fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Admin-code upload unlock: only the two main-admin numbers see
+            // this. The session token is stored in prefs for 4 hours and is
+            // what R2UploadManager sends to the Render upload service.
+            if (isMainAdmin) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_code_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(14.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (adminUploadUnlocked) {
+                                        Icons.Default.CloudUpload
+                                    } else {
+                                        Icons.Default.Lock
+                                    },
+                                    contentDescription = null,
+                                    tint = if (adminUploadUnlocked) AmberGold else TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (adminUploadUnlocked) {
+                                            "Uploads unlocked"
+                                        } else {
+                                            "Unlock uploads"
+                                        },
+                                        color = TextPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (adminUploadUnlocked) {
+                                            "Admin session active. You can upload movies, covers and subtitles."
+                                        } else {
+                                            "Enter the admin code before uploading. Session lasts 4 hours."
+                                        },
+                                        color = TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                if (adminUploadUnlocked) {
+                                    TextButton(
+                                        onClick = {
+                                            AdminSessionManager.clear(context)
+                                            adminUploadUnlocked = false
+                                            adminCodeError = null
+                                        },
+                                        modifier = Modifier.testTag("admin_code_lock_button")
+                                    ) {
+                                        Text("Lock", color = CinematicRed, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            if (!adminUploadUnlocked) {
+                                OutlinedTextField(
+                                    value = adminCodeInput,
+                                    onValueChange = {
+                                        adminCodeInput = it
+                                        adminCodeError = null
+                                    },
+                                    label = { Text("Admin code", color = TextSecondary) },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Password
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = SurfaceElevated,
+                                        unfocusedContainerColor = SurfaceElevated,
+                                        focusedBorderColor = CinematicRed,
+                                        unfocusedBorderColor = Color(0x33FFFFFF),
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_code_input")
+                                )
+
+                                adminCodeError?.let { error ->
+                                    Text(
+                                        text = error,
+                                        color = CinematicRed,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                Button(
+                                    onClick = {
+                                        val code = adminCodeInput.trim()
+                                        if (code.isNotBlank() && !isVerifyingAdminCode) {
+                                            isVerifyingAdminCode = true
+                                            adminCodeError = null
+                                            coroutineScope.launch {
+                                                try {
+                                                    r2UploadManager.verifyAdminCode(context, code)
+                                                    adminUploadUnlocked = true
+                                                    adminCodeInput = ""
+                                                    syncBannerMessage =
+                                                        "Uploads unlocked for 4 hours."
+                                                } catch (e: Exception) {
+                                                    adminUploadUnlocked =
+                                                        AdminSessionManager.isUnlocked(context)
+                                                    adminCodeError = e.message
+                                                        ?: "Could not verify admin code. Try again."
+                                                } finally {
+                                                    isVerifyingAdminCode = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CinematicRed
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    enabled = adminCodeInput.isNotBlank() &&
+                                        !isVerifyingAdminCode,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_code_unlock_button")
+                                ) {
+                                    if (isVerifyingAdminCode) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFFFFFFFF),
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Verifying...", fontSize = 13.sp)
+                                    } else {
+                                        Text(
+                                            "Unlock Uploads",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

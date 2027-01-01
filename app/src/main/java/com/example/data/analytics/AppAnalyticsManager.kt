@@ -7,7 +7,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Bundle
 import android.util.Log
+import com.google.firebase.analytics.FirebaseAnalytics
 import com.example.data.remote.SupabaseDatabaseClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +49,21 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
         private const val KEY_APP_UPDATED_RECORDED_FOR_VERSION = "key_app_updated_recorded_for_version"
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        // Events mirrored to Google Analytics (see logToFirebaseAnalytics).
+        private val GA_EVENT_ALLOWLIST = setOf(
+            "app_opened",
+            "movie_started", "movie_resumed", "movie_paused", "movie_completed",
+            "playback_error",
+            "download_started", "download_completed", "download_failed"
+        )
+
+        // Property keys allowed into GA params; everything else is dropped.
+        private val GA_PARAM_ALLOWLIST = setOf(
+            "episode_id", "is_update", "previous_version", "new_version",
+            "duration_sec", "watched_sec", "error_code",
+            "size_mb", "source", "reason"
+        )
 
         @Volatile
         private var INSTANCE: AppAnalyticsManager? = null
@@ -238,6 +255,7 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
         properties: Map<String, Any> = emptyMap(),
         customSessionId: String? = null
     ) {
+        logToFirebaseAnalytics(eventName, movieId, playbackPositionSeconds, properties)
         val sid = customSessionId ?: currentAppSessionId
         // Every event carries app_version; caller properties cannot override it.
         val enrichedProperties = properties + mapOf("app_version" to appVersionName)
@@ -254,6 +272,77 @@ class AppAnalyticsManager private constructor(private val appContext: Context) {
             enqueueEvent(event)
             flushPendingEvents()
         }
+    }
+
+    /**
+     * Mirrors an allowlisted subset of events to Google Analytics (Firebase
+     * Analytics, app/google-services.json) alongside the Supabase pipeline.
+     *
+     * Safe-params only: catalog ids and numeric playback/download metrics.
+     * Never sends installation/session ids, titles, error messages (which can
+     * contain stream URLs), phone numbers, or any other PII. Reserved GA
+     * names (first_open, app_update, session_start) are auto-collected by
+     * Firebase, so first_open / app_updated / session_started / session_ended
+     * are not re-logged, and high-volume movie_progress stays Supabase-only.
+     * Best-effort: any Firebase failure is swallowed and never blocks callers.
+     */
+    private fun logToFirebaseAnalytics(
+        eventName: String,
+        movieId: String?,
+        playbackPositionSeconds: Int?,
+        properties: Map<String, Any>
+    ) {
+        if (eventName !in GA_EVENT_ALLOWLIST) return
+        try {
+            val params = Bundle()
+            if (!movieId.isNullOrBlank()) params.putString("movie_id", movieId.take(100))
+            if (playbackPositionSeconds != null) {
+                params.putLong("playback_position_sec", playbackPositionSeconds.toLong())
+            }
+            for ((key, value) in properties) {
+                if (key !in GA_PARAM_ALLOWLIST) continue
+                when (value) {
+                    is Boolean -> params.putLong(key, if (value) 1L else 0L)
+                    is Int -> params.putLong(key, value.toLong())
+                    is Long -> params.putLong(key, value)
+                    is Float -> params.putDouble(key, value.toDouble())
+                    is Double -> params.putDouble(key, value)
+                    is String -> if (value.isNotBlank()) params.putString(key, value.take(100))
+                }
+            }
+            params.putString("app_version", appVersionName.take(100))
+            FirebaseAnalytics.getInstance(appContext).logEvent(eventName, params)
+        } catch (t: Throwable) {
+            Log.d(TAG, "Firebase Analytics log skipped for $eventName: ${t.message}")
+        }
+    }
+
+    /** Download finished and verified on disk. [source]: network or local_copy. */
+    fun trackDownloadCompleted(movieId: String, episodeId: String?, bytes: Long, source: String) {
+        trackEvent(
+            eventName = "download_completed",
+            movieId = movieId,
+            properties = mapOf(
+                "episode_id" to (episodeId ?: ""),
+                "size_mb" to (bytes / (1024.0 * 1024.0)),
+                "source" to source
+            )
+        )
+    }
+
+    /**
+     * Download ended in FAILED (not pause/cancel). [reason] is a fixed
+     * category (no_source / download_error), never a raw exception message.
+     */
+    fun trackDownloadFailed(movieId: String, episodeId: String?, reason: String) {
+        trackEvent(
+            eventName = "download_failed",
+            movieId = movieId,
+            properties = mapOf(
+                "episode_id" to (episodeId ?: ""),
+                "reason" to reason
+            )
+        )
     }
 
     /**

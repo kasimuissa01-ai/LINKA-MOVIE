@@ -18,6 +18,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.example.MainActivity
 import com.example.R
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.local.MovieRoomDatabase
 import com.example.domain.model.Movie
 import kotlinx.coroutines.CoroutineScope
@@ -130,6 +131,11 @@ object MovieNotificationHelper {
         contentTitle: String,
         contentText: String
     ) = withContext(Dispatchers.IO) {
+        // Notifications setting off: post nothing (new-release and daily pick).
+        if (!AppSettingsPreferences.getInstance(context).settings.value.notifications) {
+            Log.d(TAG, "Notifications setting is off. Skipping notification.")
+            return@withContext
+        }
         createNotificationChannel(context)
 
         // Android 13+ Notification permission guard

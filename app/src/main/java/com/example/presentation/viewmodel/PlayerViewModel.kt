@@ -787,6 +787,11 @@ class PlayerViewModel(
     private fun handleEpisodePlaybackEnded(movie: Movie, completedEpisodeId: String?) {
         val nextEp = EpisodePlaybackUtils.resolveNextEpisode(movie, completedEpisodeId) ?: return
         val ctx = applicationContext ?: return
+        // Autoplay-next setting off: stop at the end; manual Next still works.
+        if (!com.example.data.local.AppSettingsPreferences.getInstance(ctx).settings.value.autoplayNext) {
+            _uiState.value = _uiState.value.copy(isPlaying = false, isLoading = false)
+            return
+        }
         val player = exoPlayer ?: return
         isAutoAdvancing = true
 

@@ -1,11 +1,13 @@
 package com.example.presentation.viewmodel
 
 import android.content.Context
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.analytics.AppAnalyticsManager
 import com.example.data.download.EpisodeDownloadProgress
 import com.example.data.download.EpisodeDownloadProgressManager
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.repository.MovieRepository
 import com.example.domain.model.DownloadItem
 import com.example.domain.model.Episode
@@ -66,6 +68,15 @@ class DownloadViewModel(
         }
     }
 
+    /** True when Wi-Fi-only downloads is on and the device is not on Wi-Fi/ethernet. */
+    private fun wifiOnlyBlocksNetwork(context: Context): Boolean =
+        AppSettingsPreferences.getInstance(context).settings.value.wifiOnlyDownloads &&
+            !AppSettingsPreferences.isOnWifiOrEthernet(context)
+
+    private fun toast(context: Context, message: String) {
+        Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+    }
+
     private fun trackDownloadStarted(movie: Movie, context: Context, episode: Episode? = null) {
         AppAnalyticsManager.getInstance(context).trackEvent(
             eventName = "download_started",
@@ -75,6 +86,16 @@ class DownloadViewModel(
     }
 
     fun startDownload(movie: Movie, context: Context, episode: Episode? = null) {
+        if (wifiOnlyBlocksNetwork(context)) {
+            if (episode == null) {
+                // Movie downloads have no queue: block now (no download_started
+                // event for a download that never starts) and tell the user why.
+                toast(context, "Wi-Fi only downloads is on. Connect to Wi-Fi or turn it off in Profile.")
+                return
+            }
+            // Episodes queue in WorkManager under an UNMETERED constraint.
+            toast(context, "Wi-Fi only downloads is on. This episode will download when Wi-Fi is available.")
+        }
         trackDownloadStarted(movie, context, episode)
         viewModelScope.launch {
             if (episode != null) {
@@ -88,6 +109,9 @@ class DownloadViewModel(
     }
 
     fun startEpisodeDownload(movie: Movie, episode: Episode, context: Context) {
+        if (wifiOnlyBlocksNetwork(context)) {
+            toast(context, "Wi-Fi only downloads is on. This episode will download when Wi-Fi is available.")
+        }
         trackDownloadStarted(movie, context, episode)
         val uid = repository.userSession.value.uid
         val manager = progressManager ?: EpisodeDownloadProgressManager.getInstance(context)
@@ -121,6 +145,8 @@ class DownloadViewModel(
                 } else null
                 if (episode != null) {
                     startEpisodeDownload(movie, episode, context)
+                } else if (wifiOnlyBlocksNetwork(context)) {
+                    toast(context, "Wi-Fi only downloads is on. Connect to Wi-Fi or turn it off in Profile.")
                 } else {
                     trackDownloadStarted(movie, context)
                     repository.retryDownload(item.id, movie, context, null)

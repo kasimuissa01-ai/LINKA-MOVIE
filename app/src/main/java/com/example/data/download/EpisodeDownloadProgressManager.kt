@@ -8,6 +8,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.local.MovieRoomDatabase
 import com.example.domain.model.DownloadItem
 import com.example.domain.model.DownloadStatus
@@ -101,8 +102,11 @@ class EpisodeDownloadProgressManager(
         val workName = if (effectiveUid.isNotBlank()) "${effectiveUid}_${movie.id}_${episode.id}" else getWorkName(movie.id, episode.id)
         val inputData = EpisodeDownloadWorker.createInputData(movie, episode, effectiveUid)
 
+        // Wi-Fi-only setting: UNMETERED keeps the job queued until Wi-Fi
+        // (or ethernet) instead of downloading over mobile data.
+        val wifiOnly = AppSettingsPreferences.getInstance(context).settings.value.wifiOnlyDownloads
         val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
             .build()
 
         val request = OneTimeWorkRequestBuilder<EpisodeDownloadWorker>()

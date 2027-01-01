@@ -13,6 +13,8 @@ import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.example.data.analytics.AppAnalyticsManager
+import com.example.data.local.AppSettingsPreferences
 import com.example.data.local.DownloadEntity
 import com.example.data.local.MovieRoomDatabase
 import com.example.domain.model.DownloadStatus
@@ -138,6 +140,8 @@ class EpisodeDownloadWorker(
                     lastVerifiedAt = System.currentTimeMillis()
                 )
                 downloadDao.insertOrUpdate(entity)
+                AppAnalyticsManager.getInstance(context)
+                    .trackDownloadCompleted(movieId, episodeId, completedBytes, "local_copy")
                 syncEpisodeSubtitleSidecar(cleanUser, movieId, episodeId, subtitleKey, subtitleUrl)
                 val successData = workDataOf(
                     KEY_EPISODE_ID to episodeId,
@@ -160,6 +164,8 @@ class EpisodeDownloadWorker(
         if (candidateUrls.isEmpty()) {
             Log.e(TAG, "No valid video URL or R2 key found for $displayTitle")
             downloadDao.updateStatus(downloadId, DownloadStatus.FAILED.name)
+            AppAnalyticsManager.getInstance(context)
+                .trackDownloadFailed(movieId, episodeId, "no_source")
             return@withContext Result.failure(
                 workDataOf(
                     KEY_EPISODE_ID to episodeId,
@@ -260,6 +266,8 @@ class EpisodeDownloadWorker(
                 localPath = finalFile.absolutePath
             )
             syncEpisodeSubtitleSidecar(cleanUser, movieId, episodeId, subtitleKey, subtitleUrl)
+            AppAnalyticsManager.getInstance(context)
+                .trackDownloadCompleted(movieId, episodeId, finalBytes, "network")
 
             // Final notification
             notifyCompleted(notificationId, displayTitle)
@@ -289,6 +297,10 @@ class EpisodeDownloadWorker(
                 bytes = partialBytes
             )
             Log.e(TAG, "Episode download failed or paused: ${lastException?.message}")
+            if (!isStopped) {
+                AppAnalyticsManager.getInstance(context)
+                    .trackDownloadFailed(movieId, episodeId, "download_error")
+            }
             if (isStopped) Result.retry() else Result.failure(
                 workDataOf(
                     KEY_EPISODE_ID to episodeId,
@@ -624,6 +636,9 @@ class EpisodeDownloadWorker(
     }
 
     private fun notifyCompleted(notificationId: Int, title: String) {
+        // Notifications setting off: skip the completion alert. The ongoing
+        // foreground progress notification is system-required and unaffected.
+        if (!AppSettingsPreferences.getInstance(context).settings.value.notifications) return
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Cached: $title")

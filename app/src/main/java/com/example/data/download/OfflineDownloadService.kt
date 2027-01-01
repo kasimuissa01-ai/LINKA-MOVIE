@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
+import com.example.data.local.AppSettingsPreferences
 
 /**
  * Foreground Service that handles background downloads for files > 2GB.
@@ -64,12 +65,19 @@ class OfflineDownloadService : Service() {
                     buildDownloadNotification(movieId, title, progress, progressText)
                 }
 
-                val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                notificationManager.notify(NOTIFICATION_ID, notification)
-
-                if (isComplete) {
-                    // Detach from foreground once download is complete
-                    stopForeground(STOP_FOREGROUND_DETACH)
+                if (isComplete &&
+                    !AppSettingsPreferences.getInstance(this).settings.value.notifications
+                ) {
+                    // Notifications off: remove the foreground notification
+                    // instead of leaving a completion alert behind.
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                    notificationManager.notify(NOTIFICATION_ID, notification)
+                    if (isComplete) {
+                        // Detach from foreground once download is complete
+                        stopForeground(STOP_FOREGROUND_DETACH)
+                    }
                 }
             }
 
