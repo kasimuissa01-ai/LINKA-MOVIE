@@ -27,6 +27,7 @@ import com.example.presentation.viewmodel.PlayerViewModel
 import com.example.data.analytics.AppAnalyticsManager
 import com.example.ui.theme.MovieRoomTheme
 import com.example.ui.theme.ObsidianBlack
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -47,6 +48,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Firebase config ships in app/google-services.json; initialize explicitly so
+        // admin upload/auth never hit "Default FirebaseApp is not initialized".
+        runCatching { FirebaseApp.initializeApp(applicationContext) }
         enableEdgeToEdge()
 
         // 1. Initialize High-Performance Coil ImageLoader with Memory & Disk Cache

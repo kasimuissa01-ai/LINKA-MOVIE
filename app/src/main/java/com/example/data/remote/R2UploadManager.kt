@@ -117,8 +117,8 @@ class R2UploadManager(
     fun getServiceUrl(): String = serviceUrl
 
     private suspend fun authHeader(): String {
-        val user = FirebaseAuth.getInstance().currentUser
-            ?: throw IOException("Admin login required for upload")
+        val user = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
+            ?: throw IOException("Admin login required for upload. Sign in as admin and retry.")
         val token = user.getIdToken(false).await().token
             ?: throw IOException("Could not get admin token")
         return "Bearer $token"
